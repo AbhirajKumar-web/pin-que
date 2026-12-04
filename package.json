@@ -1,0 +1,6 @@
+{
+  "name": "pin-queue",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" }
+}

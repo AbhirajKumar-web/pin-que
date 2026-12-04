@@ -1,0 +1,8 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+# Posts one approved pin per run. Cron is in UTC.
+# This example runs 4 times a day: 04:00, 08:00, 12:00, 16:00 UTC.
+[functions."post-pin"]
+  schedule = "0 4,8,12,16 * * *"
