@@ -5,7 +5,7 @@
 //   DRY_RUN is ON unless you set DRY_RUN=false
 //   Pinterest SANDBOX is used unless you set PINTEREST_ENV=production
 
-import { getRows, updateRow } from "../lib/sheet.mjs";
+import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 
 const DRY_RUN = (process.env.DRY_RUN ?? "true").toLowerCase() !== "false";
 const PINTEREST_BASE =
@@ -31,7 +31,7 @@ async function pinterest(url, token, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(`Pinterest ${res.status}: ${data.message || "request failed"}`);
+    throw new Error(redactSecrets(`Pinterest ${res.status}: ${data.message || "request failed"}`));
   }
   return data;
 }
@@ -57,7 +57,9 @@ async function getAccessToken() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.access_token) {
-      throw new Error(`Pinterest token refresh failed (${res.status}): ${data.message || "no message"}`);
+      throw new Error(
+        redactSecrets(`Pinterest token refresh failed (${res.status}): ${data.message || "no message"}`)
+      );
     }
     return data.access_token;
   }
@@ -180,7 +182,7 @@ export default async () => {
       pinId = pin.id;
       log(`Posted row ${next.id} as pin ${pinId}`);
     } catch (err) {
-      const reason = String(err.message || err).slice(0, 300);
+      const reason = redactSecrets(err.message || err).slice(0, 300);
       log(`Row ${next.id} failed: ${reason}`);
       await updateRow({ id: next.id, status: "Failed", fail_reason: reason });
       return new Response(`Row ${next.id} failed: ${reason}`);
@@ -190,11 +192,14 @@ export default async () => {
       await updateRow({ id: next.id, status: "Posted", fail_reason: "" });
     } catch (err) {
       // Pin exists but the Sheet wasn't updated. Log loudly to avoid a duplicate post.
-      log(`WARNING: pin ${pinId} was created but the Sheet update failed for row ${next.id}: ${err.message}`);
+      log(
+        `WARNING: pin ${pinId} was created but the Sheet update failed for row ${next.id}: ${redactSecrets(err.message)}`
+      );
     }
     return new Response(`Posted row ${next.id} as pin ${pinId}`);
   } catch (err) {
-    log("Run failed:", err.message || err);
-    return new Response(`Run failed: ${err.message || err}`, { status: 500 });
+    const message = redactSecrets(err.message || err);
+    log("Run failed:", message);
+    return new Response(`Run failed: ${message}`, { status: 500 });
   }
 };

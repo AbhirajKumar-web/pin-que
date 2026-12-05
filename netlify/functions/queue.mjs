@@ -3,7 +3,7 @@
 // then forwards the request to Apps Script using the real SHEET_TOKEN,
 // which never appears in the page's source.
 
-import { callSheet } from "../lib/sheet.mjs";
+import { callSheet, redactSecrets } from "../lib/sheet.mjs";
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -39,6 +39,6 @@ export default async (req) => {
 
     return json({ error: "Method not allowed" }, 405);
   } catch (err) {
-    return json({ error: String(err.message || err) }, 502);
+    return json({ error: redactSecrets(err.message || err) }, 502);
   }
 };

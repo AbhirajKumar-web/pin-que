@@ -1,16 +1,19 @@
 # Pin Queue: Netlify version
 
-Dashboard (static page) + two Netlify functions that replace the Zap.
+Dashboard (static page) + Netlify functions that replace the Zap.
 
 ```
 Dashboard  ->  /.netlify/functions/queue  ->  Apps Script  ->  Google Sheet
                                                   ^
 Scheduled function post-pin (4x/day)  -----------+--->  Pinterest API
+Dashboard generate-pin  ->  NVIDIA NIM / OpenRouter / Gemini
+                         ->  Gemini reference image / Hugging Face -> ImgBB
 ```
 
-- `public/index.html`: your dashboard (paste the Gemini code here)
+- `public/index.html`: the dashboard
 - `netlify/functions/queue.mjs`: password-protected proxy, so the real Sheet token never sits in the page
 - `netlify/functions/post-pin.mjs`: scheduled; posts ONE Approved row per run
+- `netlify/functions/generate-pin.mjs`: creates missing AI copy and pin images for Pending rows
 - `netlify/lib/sheet.mjs`: shared Sheet helper
 - `netlify.toml`: schedule (UTC)
 
@@ -29,22 +32,16 @@ Scheduled function post-pin (4x/day)  -----------+--->  Pinterest API
 | `PINTEREST_ENV` | `sandbox` (default) or `production` |
 | `PINTEREST_ACCESS_TOKEN` | Fixed token (expires, see Step 4) |
 | `PINTEREST_CLIENT_ID`, `PINTEREST_CLIENT_SECRET`, `PINTEREST_REFRESH_TOKEN` | Preferred once you have Standard access; the function renews the token itself |
+| `NVIDIA_API_KEY` | Primary copy and image-prompt provider; comma-separated keys are supported |
+| `NVIDIA_MODEL` | NVIDIA NIM model (default: `meta/llama-3.3-70b-instruct`) |
+| `OPENROUTER_API_KEY` | Text-only backup provider; comma-separated keys are supported |
+| `OPENROUTER_MODEL` | OpenRouter model (default: `openrouter/free`) |
+| `GEMINI_API_KEY` | Copy fallback and reference-image generation; comma-separated keys are supported |
+| `IMGBB_API_KEY` | Hosts generated images at a public URL |
+| `HF_API_TOKEN` | Optional fallback image-generation provider |
 
 ## Step 1: Dashboard
-1. Replace `public/index.html` with your dashboard code.
-2. In its CONFIG block set:
-   ```js
-   const CONFIG = { API_URL: "/.netlify/functions/queue", TOKEN: "" };
-   ```
-3. Right after CONFIG, add this so the password is asked once and kept in your browser, not in the page source:
-   ```js
-   if (!CONFIG.TOKEN) {
-     CONFIG.TOKEN = localStorage.getItem("pinqueue_pw") || prompt("Dashboard password");
-     localStorage.setItem("pinqueue_pw", CONFIG.TOKEN || "");
-   }
-   ```
-   If you type it wrong, clear the site's data for your Netlify URL and reload.
-4. The Retry button should set a Failed row back to **Approved**, so the next scheduled run picks it up.
+The dashboard is already configured for `/.netlify/functions/queue`. On first load, enter the `ADMIN_PASSWORD` value when prompted; it is stored in this browser's local storage, not in the page source. If the password is rejected, the dashboard clears it and asks again. Retry sets a Failed row back to **Approved**, so the next scheduled run can pick it up.
 
 ## Step 2: Deploy
 1. Put this folder in a GitHub repo, then Netlify > Add new site > Import from Git. No build command is needed.
@@ -68,6 +65,8 @@ Scheduled function post-pin (4x/day)  -----------+--->  Pinterest API
 - One pin per run. Four runs a day = 4 pins a day.
 - `board` can be the board's name or its numeric ID. Names must match a board on the connected account.
 - `affiliate_link` without `https://` is fixed automatically.
+- Generate AI Copy & Image fills missing copy and image data for a row. Copy uses NVIDIA NIM, OpenRouter, or Gemini; generated images use Gemini with a source image or Hugging Face and require ImgBB hosting.
+- Copy provider order is NVIDIA NIM, OpenRouter, then Gemini. OpenRouter is text-only; image generation uses Gemini with a source image or Hugging Face, then hosts the result with ImgBB.
 - `image` must be a public http(s) URL. Embedded `data:` images are rejected.
 - A row stuck on Processing for 20+ minutes is marked Failed. Check Pinterest before retrying it, in case the pin went out.
 - Assumes your Apps Script returns the rows as an array (or `{ rows: [...] }`) on GET and accepts `{token, action: "update" | "add", row}` on POST. If your Code.gs differs, adjust `netlify/lib/sheet.mjs`.

@@ -272,6 +272,10 @@
                 <textarea id="preview-desc-input" rows="5" maxlength="400" class="w-full resize-none rounded-lg border border-[#dcd7cf] bg-white px-3.5 py-2.5 text-sm text-[#201515] leading-relaxed focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15"></textarea>
               </div>
 
+              <button type="button" id="btn-preview-generate-ai" class="w-full rounded-lg border border-[#ff4f00] bg-white px-4 py-2.5 text-sm font-semibold text-[#c23b00] transition hover:bg-[#fff7f2]">
+                Generate AI Copy &amp; Image
+              </button>
+
               <div class="flex flex-wrap items-center gap-2.5 pt-1">
                 <button type="button" id="btn-preview-save" class="rounded-lg bg-[#ff4f00] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#e04400]">
                   Save changes
@@ -303,7 +307,7 @@
               <div class="flex items-center justify-between gap-4 p-5">
                 <div>
                   <p class="text-sm font-semibold text-[#201515]">Posting schedule</p>
-                  <p class="mt-0.5 text-xs text-[#6b6660]">Posting schedule is controlled in Zapier</p>
+                  <p class="mt-0.5 text-xs text-[#6b6660]">Posting schedule is controlled in Netlify (netlify.toml · 4/day UTC)</p>
                 </div>
                 <span class="inline-flex items-center rounded-full border border-[#e7e4de] bg-[#faf8f5] px-3 py-1 text-xs font-semibold text-[#201515]">4/day</span>
               </div>
@@ -388,6 +392,12 @@
         </div>
       </div>
 
+      <div class="space-y-1.5">
+        <label for="drawer-source-image-input" class="block text-xs font-semibold text-[#201515]">Source Product Image URL</label>
+        <input id="drawer-source-image-input" type="url" placeholder="Optional reference image URL" class="w-full rounded-lg border border-[#dcd7cf] bg-white px-3 py-2 text-xs text-[#201515] placeholder-[#a19b93] focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15" />
+        <a id="drawer-source-image-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden text-xs font-mono text-[#c23b00] hover:underline"></a>
+      </div>
+
       <!-- Fail Reason (only shown when Failed) -->
       <div id="drawer-fail-box" class="hidden rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
         <span class="font-semibold">Fail reason:</span> <span id="drawer-fail-reason"></span>
@@ -411,8 +421,12 @@
         <textarea id="drawer-desc-input" rows="5" maxlength="400" class="w-full resize-none rounded-lg border border-[#dcd7cf] bg-white px-3 py-2 text-sm text-[#201515] leading-relaxed focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15"></textarea>
       </div>
 
+      <button type="button" id="btn-drawer-generate-ai" class="w-full rounded-lg border border-[#ff4f00] bg-white py-2 text-xs font-semibold text-[#c23b00] transition hover:bg-[#fff7f2]">
+        Generate AI Copy &amp; Image
+      </button>
+
       <button type="button" id="btn-drawer-save-copy" class="hidden w-full rounded-lg border border-[#dcd7cf] bg-[#faf8f5] py-2 text-xs font-semibold text-[#201515] transition hover:bg-[#f0ede7]">
-        Save title &amp; description
+        Save changes
       </button>
     </div>
 
@@ -445,7 +459,11 @@
         </div>
         <div>
           <label for="input-image-url" class="block text-xs font-semibold text-[#201515]">Image URL</label>
-          <input id="input-image-url" name="image" type="url" required placeholder="https://..." class="mt-1.5 w-full rounded-lg border border-[#dcd7cf] bg-white px-3.5 py-2 text-sm text-[#201515] placeholder-[#a19b93] focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15" />
+          <input id="input-image-url" name="image" type="url" placeholder="Optional — AI can generate this" class="mt-1.5 w-full rounded-lg border border-[#dcd7cf] bg-white px-3.5 py-2 text-sm text-[#201515] placeholder-[#a19b93] focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15" />
+        </div>
+        <div>
+          <label for="input-source-image-url" class="block text-xs font-semibold text-[#201515]">Source Product Image URL</label>
+          <input id="input-source-image-url" name="source_image" type="url" placeholder="Optional — reference image for AI" class="mt-1.5 w-full rounded-lg border border-[#dcd7cf] bg-white px-3.5 py-2 text-sm text-[#201515] placeholder-[#a19b93] focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15" />
         </div>
         <div>
           <label for="input-affiliate-link" class="block text-xs font-semibold text-[#201515]">Affiliate Link</label>
@@ -499,6 +517,7 @@
       "id",
       "product",
       "image",
+      "source_image",
       "affiliate_link",
       "ai_title",
       "ai_description",
@@ -641,6 +660,7 @@
         id: String(src.id || ("pin-" + Date.now() + "-" + Math.floor(Math.random() * 1000))).trim(),
         product: String(src.product || "").trim(),
         image: String(src.image || "").trim(),
+        source_image: String(src.source_image || "").trim(),
         affiliate_link: String(src.affiliate_link || "").trim(),
         ai_title: String(src.ai_title || "").trim(),
         ai_description: String(src.ai_description || "").trim(),
@@ -655,7 +675,6 @@
       const missing = [];
       if (!String(row.product || "").trim()) missing.push("product");
       if (!String(row.affiliate_link || "").trim()) missing.push("affiliate_link");
-      if (!String(row.image || "").trim()) missing.push("image");
       return missing;
     }
 
@@ -683,8 +702,11 @@
     }
 
     function safeUrl(url) {
+      const value = String(url || "").trim();
+      if (!value) return "#";
+      const normalized = /^https?:\/\//i.test(value) ? value : "https://" + value;
       try {
-        const u = new URL(url);
+        const u = new URL(normalized);
         if (u.protocol === "http:" || u.protocol === "https:") return u.href;
       } catch (_) {}
       return "#";
@@ -783,6 +805,24 @@
       if (state.screen === "log") renderLog();
     }
 
+    async function fetchWithPasswordRetry(makeRequest) {
+      let response = await makeRequest();
+      if (response.status !== 401) return response;
+
+      localStorage.removeItem("pinqueue_pw");
+      CONFIG.TOKEN = prompt("Dashboard password") || "";
+      if (!CONFIG.TOKEN) throw new Error("Dashboard password is required");
+      localStorage.setItem("pinqueue_pw", CONFIG.TOKEN);
+
+      response = await makeRequest();
+      if (response.status === 401) {
+        localStorage.removeItem("pinqueue_pw");
+        CONFIG.TOKEN = "";
+        throw new Error("Incorrect dashboard password");
+      }
+      return response;
+    }
+
     // -------------------- Sheet / Demo Data Layer --------------------
     async function loadRows(opts) {
       const silent = opts && opts.silent;
@@ -819,9 +859,11 @@
       }
 
       try {
-        const sep = CONFIG.API_URL.indexOf("?") === -1 ? "?" : "&";
-        const url = CONFIG.API_URL + sep + "token=" + encodeURIComponent(CONFIG.TOKEN);
-        const res = await fetch(url, { method: "GET" });
+        const res = await fetchWithPasswordRetry(function () {
+          const sep = CONFIG.API_URL.indexOf("?") === -1 ? "?" : "&";
+          const url = CONFIG.API_URL + sep + "token=" + encodeURIComponent(CONFIG.TOKEN);
+          return fetch(url, { method: "GET" });
+        });
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         if (data && data.ok === false) {
@@ -849,14 +891,16 @@
         lsSet(STORAGE_KEYS.PRODUCTS, state.rows);
         return { ok: true, row: row };
       }
-      const res = await fetch(CONFIG.API_URL, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({
-          token: CONFIG.TOKEN,
-          action: action,
-          row: row
-        })
+      const res = await fetchWithPasswordRetry(function () {
+        return fetch(CONFIG.API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            token: CONFIG.TOKEN,
+            action: action,
+            row: row
+          })
+        });
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
@@ -864,6 +908,50 @@
         throw new Error(data.error || "Update rejected by sheet");
       }
       return data;
+    }
+
+    async function generatePinForRow(id, button) {
+      const originalLabel = button.textContent.trim();
+      button.disabled = true;
+      button.textContent = "Generating...";
+      try {
+        const res = await fetchWithPasswordRetry(function () {
+          return fetch("/.netlify/functions/generate-pin", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: CONFIG.TOKEN, id: id })
+          });
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "AI generation failed");
+        if (data.dryRun) {
+          toast(data.message || "AI generation is disabled in dry-run mode", "warning");
+          return;
+        }
+        if (data.generated === false) {
+          toast(data.message || "This row already has AI copy and a valid image URL");
+          return;
+        }
+
+        const generated = data.row || data;
+        if (!generated.ai_title || !generated.ai_description || !generated.image) {
+          throw new Error(data.message || "Generator did not return a title, description, and image URL");
+        }
+        const idx = state.rows.findIndex(function (r) { return String(r.id) === String(id); });
+        if (idx === -1) throw new Error("Row not found in the dashboard");
+        state.rows[idx] = normalizeRow(Object.assign({}, state.rows[idx], {
+          ai_title: generated.ai_title,
+          ai_description: generated.ai_description,
+          image: generated.image
+        }));
+        renderAll(false);
+        toast("AI copy and image generated", "success");
+      } catch (err) {
+        toast("AI generation failed: " + (err && err.message ? err.message : "Network error"), "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = originalLabel;
+      }
     }
 
     async function updateRowOptimistic(id, patch, eventType, successMsg) {
@@ -913,6 +1001,7 @@
         id: tempId,
         product: productName,
         image: String(fields.image || "").trim(),
+        source_image: String(fields.source_image || "").trim(),
         affiliate_link: String(fields.affiliate_link || "").trim(),
         ai_title: fields.ai_title || defaultTitle,
         ai_description: fields.ai_description || defaultDesc,
@@ -1121,11 +1210,23 @@
 
       const titleInput = document.getElementById("drawer-title-input");
       const descInput = document.getElementById("drawer-desc-input");
+      const sourceImageInput = document.getElementById("drawer-source-image-input");
+      const sourceImageLink = document.getElementById("drawer-source-image-link");
       if (!preserveInputs) {
         titleInput.value = row.ai_title;
         descInput.value = row.ai_description;
+        sourceImageInput.value = row.source_image;
         state.drawerDirty = false;
         document.getElementById("btn-drawer-save-copy").classList.add("hidden");
+      }
+      if (row.source_image) {
+        sourceImageLink.href = safeUrl(row.source_image);
+        sourceImageLink.textContent = "Open source image";
+        sourceImageLink.classList.remove("hidden");
+      } else {
+        sourceImageLink.href = "#";
+        sourceImageLink.textContent = "";
+        sourceImageLink.classList.add("hidden");
       }
       document.getElementById("drawer-title-count").textContent = titleInput.value.length + "/100";
       document.getElementById("drawer-desc-count").textContent = descInput.value.length + "/400";
@@ -1411,6 +1512,7 @@
         const ok = await addRowOptimistic({
           product: document.getElementById("input-product-name").value,
           image: document.getElementById("input-image-url").value,
+          source_image: document.getElementById("input-source-image-url").value,
           affiliate_link: document.getElementById("input-affiliate-link").value,
           board: document.getElementById("input-board").value
         });
@@ -1459,17 +1561,26 @@
       // Drawer interactions
       document.getElementById("btn-close-drawer").addEventListener("click", closeDrawer);
       document.getElementById("row-drawer-backdrop").addEventListener("click", closeDrawer);
+      document.getElementById("btn-drawer-generate-ai").addEventListener("click", function () {
+        if (state.drawerRowId) generatePinForRow(state.drawerRowId, this);
+      });
 
       function onDrawerInput() {
         state.drawerDirty = true;
         const t = document.getElementById("drawer-title-input").value;
         const d = document.getElementById("drawer-desc-input").value;
+        const sourceImage = document.getElementById("drawer-source-image-input").value.trim();
         document.getElementById("drawer-title-count").textContent = t.length + "/100";
         document.getElementById("drawer-desc-count").textContent = d.length + "/400";
+        const sourceImageLink = document.getElementById("drawer-source-image-link");
+        sourceImageLink.href = sourceImage ? safeUrl(sourceImage) : "#";
+        sourceImageLink.textContent = sourceImage ? "Open source image" : "";
+        sourceImageLink.classList.toggle("hidden", !sourceImage);
         document.getElementById("btn-drawer-save-copy").classList.remove("hidden");
       }
       document.getElementById("drawer-title-input").addEventListener("input", onDrawerInput);
       document.getElementById("drawer-desc-input").addEventListener("input", onDrawerInput);
+      document.getElementById("drawer-source-image-input").addEventListener("input", onDrawerInput);
 
       document.getElementById("btn-drawer-save-copy").addEventListener("click", async function () {
         if (!state.drawerRowId) return;
@@ -1477,7 +1588,8 @@
           state.drawerRowId,
           {
             ai_title: document.getElementById("drawer-title-input").value,
-            ai_description: document.getElementById("drawer-desc-input").value
+            ai_description: document.getElementById("drawer-desc-input").value,
+            source_image: document.getElementById("drawer-source-image-input").value.trim()
           },
           "edited",
           "Copy updated"
@@ -1492,7 +1604,8 @@
           {
             status: "Approved",
             ai_title: document.getElementById("drawer-title-input").value,
-            ai_description: document.getElementById("drawer-desc-input").value
+            ai_description: document.getElementById("drawer-desc-input").value,
+            source_image: document.getElementById("drawer-source-image-input").value.trim()
           },
           "approved",
           "Pin approved"
@@ -1518,6 +1631,10 @@
       document.getElementById("preview-product-select").addEventListener("change", function (e) {
         state.previewRowId = e.target.value;
         renderPreview();
+      });
+      document.getElementById("btn-preview-generate-ai").addEventListener("click", function () {
+        const row = currentPreviewRow();
+        if (row) generatePinForRow(row.id, this);
       });
 
       function onPreviewInput() {
