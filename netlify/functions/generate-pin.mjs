@@ -3,7 +3,7 @@ import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
 const NVIDIA_API = "https://integrate.api.nvidia.com/v1/chat/completions";
 const HF_IMAGE_API =
-  "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell";
+  "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-3-medium-diffusers";
 const IMGBB_API = "https://api.imgbb.com/1/upload";
 const REQUEST_TIMEOUT_MS = 12000;
 const FUNCTION_DEADLINE_MS = 25000;
