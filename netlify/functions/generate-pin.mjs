@@ -2,11 +2,14 @@ import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
 const NVIDIA_API = "https://integrate.api.nvidia.com/v1/chat/completions";
-const HF_IMAGE_API =
-  "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-3-medium-diffusers";
 const IMGBB_API = "https://api.imgbb.com/1/upload";
+const CLOUDFLARE_AI_API = "https://api.cloudflare.com/client/v4/accounts";
+const CLOUDFLARE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const REQUEST_TIMEOUT_MS = 12000;
+const LLM_TIMEOUT_MS = 6000;
 const FUNCTION_DEADLINE_MS = 25000;
+const FALLBACK_RESERVE_MS = 9000;
+const SHEET_UPDATE_RESERVE_MS = 4000;
 const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
 const DESCRIPTION_DISCLOSURE = "#ad As an Amazon Associate I earn from qualifying purchases";
 
@@ -54,12 +57,39 @@ function validHttpUrl(value) {
   }
 }
 
-function missingContent(row) {
-  return !text(row.ai_title) || !text(row.ai_description) || !validHttpUrl(text(row.image));
+function parseSourceImageUrls(value, limit = 4) {
+  const seen = new Set();
+  return String(value == null ? "" : value)
+    .split(/[\s,]+/)
+    .map((url) => url.trim())
+    .filter((url) => {
+      if (!url || seen.has(url) || !validHttpUrl(url)) return false;
+      if (new URL(url).protocol !== "https:") return false;
+      seen.add(url);
+      return true;
+    })
+    .slice(0, limit);
 }
 
-function remainingTimeoutMs(startedAt) {
-  const remaining = FUNCTION_DEADLINE_MS - (Date.now() - startedAt);
+function parsePinImageUrls(value) {
+  const seen = new Set();
+  return String(value == null ? "" : value)
+    .split(/[\r\n,]+/)
+    .map((url) => url.trim())
+    .filter((url) => {
+      if (!url || seen.has(url) || !validHttpUrl(url)) return false;
+      seen.add(url);
+      return true;
+    })
+    .slice(0, 5);
+}
+
+function missingContent(row) {
+  return !text(row.ai_title) || !text(row.ai_description) || !parsePinImageUrls(row.image).length;
+}
+
+function remainingTimeoutMs(startedAt, deadlineMs = FUNCTION_DEADLINE_MS) {
+  const remaining = deadlineMs - (Date.now() - startedAt);
   if (remaining <= 0) throw new Error("Generation timed out before the request could start");
   return remaining;
 }
@@ -70,7 +100,7 @@ function normalizeDescription(value, product) {
     ""
   ).trim() || `Discover ${product}.`;
   const separator = source ? " " : "";
-  const available = 400 - DESCRIPTION_DISCLOSURE.length - separator.length;
+  const available = 480 - DESCRIPTION_DISCLOSURE.length - separator.length;
   return `${source.slice(0, available).trimEnd()}${separator}${DESCRIPTION_DISCLOSURE}`;
 }
 
@@ -85,38 +115,96 @@ function imagePrompt(row) {
   ].join(" ");
 }
 
-function parseJsonText(value, provider) {
-  const cleaned = text(value).replace(/^```(?:json)?\s*|\s*```$/g, "");
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    throw new Error(`${provider} did not return valid JSON`);
+function contentText(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map(contentText).filter(Boolean).join("\n");
   }
+  if (value && typeof value === "object") {
+    if (typeof value.ai_title === "string" || typeof value.ai_description === "string") {
+      return JSON.stringify(value);
+    }
+    for (const key of ["text", "content", "json", "output", "arguments"]) {
+      if (value[key] !== undefined) {
+        const nested = contentText(value[key]);
+        if (nested) return nested;
+      }
+    }
+    return JSON.stringify(value);
+  }
+  return text(value);
+}
+
+function parseJsonText(value, provider) {
+  const cleaned = contentText(value).replace(/```(?:\s*json)?/gi, "").trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {}
+
+  for (let start = cleaned.indexOf("{"); start !== -1; start = cleaned.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < cleaned.length; index++) {
+      const character = cleaned[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === "\"") inString = false;
+        continue;
+      }
+      if (character === "\"") inString = true;
+      else if (character === "{") depth++;
+      else if (character === "}" && --depth === 0) {
+        try {
+          const parsed = JSON.parse(cleaned.slice(start, index + 1));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+        } catch {}
+        break;
+      }
+    }
+  }
+  throw new Error(`${provider} did not return valid JSON`);
 }
 
 function validateGeneratedCopy(value, row, provider) {
   const aiTitle = text(value && value.ai_title);
   const aiDescription = text(value && value.ai_description);
-  const generatedImagePrompt = text(value && value.image_prompt);
-  if (!aiTitle || !aiDescription || !generatedImagePrompt) {
-    throw new Error(`${provider} response must include ai_title, ai_description, and image_prompt`);
+  const suppliedHook = text(value && value.hook_text).toUpperCase().replace(/\s+/g, " ");
+  const hookWords = suppliedHook.split(" ").filter(Boolean);
+  const hookText =
+    hookWords.length >= 2 && hookWords.length <= 4 && /^[A-Z0-9 ]+$/.test(suppliedHook)
+      ? suppliedHook
+      : "AMAZON INDIA FINDS";
+  const suppliedCoverPrompt = text(value && value.cover_prompt);
+  if (!aiTitle || !aiDescription || !suppliedCoverPrompt) {
+    throw new Error(`${provider} response must include ai_title, ai_description, hook_text, and cover_prompt`);
   }
+  const coverPrompt = [
+    suppliedCoverPrompt.slice(0, 900),
+    `Create a vertical 2:3 aesthetic lifestyle cover for ${text(row.product)}.`,
+    `Display the exact headline "${hookText}" as bold, clean, legible white typography centered in the image.`,
+    "Keep the product clear, tasteful, and recognizable; no other text, logos, or watermark.",
+  ].join(" ");
   return {
-    ai_title: aiTitle.slice(0, 100),
+    ai_title: aiTitle.slice(0, 99),
     ai_description: normalizeDescription(aiDescription, text(row.product)),
-    image_prompt: generatedImagePrompt.slice(0, 1200),
+    hook_text: hookText,
+    cover_prompt: coverPrompt.slice(0, 1200),
   };
 }
 
 function copyPrompt(row) {
   return [
-    "Create Pinterest affiliate-pin content for the product below.",
+    "Create engaging Pinterest affiliate-pin content tailored for Indian shoppers.",
     `Product: ${text(row.product)}`,
     `Pinterest board: ${text(row.board) || "General"}`,
-    'Return only a strict JSON object with string fields "ai_title", "ai_description", and "image_prompt".',
-    '"ai_title" must be a catchy Pinterest title of at most 100 characters.',
-    `"ai_description" must be at most 400 characters and end exactly with "${DESCRIPTION_DISCLOSURE}".`,
-    '"image_prompt" must concisely describe an aesthetic product lifestyle scene in a vertical 2:3 composition. No text, logos, or watermark.',
+    'Return only a strict JSON object with string fields "ai_title", "ai_description", "hook_text", and "cover_prompt".',
+    '"ai_title" must be a catchy Pinterest title for Indian shoppers, under 100 characters.',
+    `"ai_description" must be under 500 characters, use natural India-focused Pinterest keywords where relevant (Amazon India finds, budget room decor, desk setup, hostel/bedroom aesthetic), and end exactly with "${DESCRIPTION_DISCLOSURE}".`,
+    '"hook_text" must be a punchy uppercase cover headline of 2 to 4 words.',
+    '"cover_prompt" must describe a clean, aesthetic lifestyle background matching the product category, in vertical 2:3 format, with bold, legible white typography displaying the exact hook_text centered.',
   ].join("\n");
 }
 
@@ -175,7 +263,7 @@ async function generateWithOpenRouter(row, requestApi, key) {
       ],
       response_format: { type: "json_object" },
       temperature: 0.7,
-      max_tokens: 700,
+      max_tokens: 1200,
     }),
   });
   const data = await responseJson(response, "OpenRouter");
@@ -205,36 +293,47 @@ async function generateWithGemini(row, requestApi, key) {
 
 async function generateCopyAndPrompt(row, requestApi) {
   const failures = [];
-  const nvidiaKeys = parseKeys(process.env.NVIDIA_API_KEY);
-  if (nvidiaKeys.length) {
+  const geminiKeys = parseKeys(process.env.GEMINI_API_KEY);
+  if (geminiKeys.length) {
     try {
-      return await tryKeys(nvidiaKeys, "NVIDIA NIM", (key) => generateWithNvidia(row, requestApi, key));
+      const copy = await tryKeys(
+        geminiKeys,
+        "Gemini",
+        (key) => generateWithGemini(row, requestApi, key)
+      );
+      return { ...copy, provider: "Gemini" };
     } catch (error) {
-      failures.push(`NVIDIA NIM: ${safeErrorMessage(error)}`);
+      failures.push(`Gemini: ${safeErrorMessage(error)}`);
     }
   }
   const openRouterKeys = parseKeys(process.env.OPENROUTER_API_KEY);
   if (openRouterKeys.length) {
     try {
-      return await tryKeys(
+      const copy = await tryKeys(
         openRouterKeys,
         "OpenRouter",
         (key) => generateWithOpenRouter(row, requestApi, key)
       );
+      return { ...copy, provider: "OpenRouter" };
     } catch (error) {
       failures.push(`OpenRouter: ${safeErrorMessage(error)}`);
     }
   }
-  const geminiKeys = parseKeys(process.env.GEMINI_API_KEY);
-  if (geminiKeys.length) {
+  const nvidiaKeys = parseKeys(process.env.NVIDIA_API_KEY);
+  if (nvidiaKeys.length) {
     try {
-      return await tryKeys(geminiKeys, "Gemini", (key) => generateWithGemini(row, requestApi, key));
+      const copy = await tryKeys(
+        nvidiaKeys,
+        "NVIDIA NIM",
+        (key) => generateWithNvidia(row, requestApi, key)
+      );
+      return { ...copy, provider: "NVIDIA NIM" };
     } catch (error) {
-      failures.push(`Gemini: ${safeErrorMessage(error)}`);
+      failures.push(`NVIDIA NIM: ${safeErrorMessage(error)}`);
     }
   }
   if (!nvidiaKeys.length && !openRouterKeys.length && !geminiKeys.length) {
-    throw new Error("Set NVIDIA_API_KEY, OPENROUTER_API_KEY, or GEMINI_API_KEY to generate AI copy and an image prompt");
+    throw new Error("Set GEMINI_API_KEY, OPENROUTER_API_KEY, or optionally NVIDIA_API_KEY to generate AI copy and an image prompt");
   }
   throw new Error(`AI copy generation failed. ${failures.join("; ")}`);
 }
@@ -265,9 +364,13 @@ async function readLimitedBody(response, maxBytes, provider) {
   return Buffer.concat(chunks, total);
 }
 
-async function fetchReferenceImage(sourceImage, requestApi) {
+async function fetchReferenceImage(sourceImage, requestApi, reserveMs) {
   if (!validHttpUrl(sourceImage)) return null;
-  const response = await requestApi(sourceImage, { method: "GET", redirect: "follow" });
+  const response = await requestApi(
+    sourceImage,
+    { method: "GET", redirect: "follow" },
+    reserveMs
+  );
   if (!response.ok) throw new Error(`Source image request failed (HTTP ${response.status})`);
   const contentType = text(response.headers.get("content-type")).split(";")[0].toLowerCase();
   if (!contentType.startsWith("image/")) throw new Error("Source image URL did not return an image");
@@ -276,106 +379,7 @@ async function fetchReferenceImage(sourceImage, requestApi) {
   return { bytes, mimeType: contentType };
 }
 
-async function generateGeminiReferenceImage(row, generatedCopy, reference, requestApi, key) {
-  const response = await requestApi(
-    `${GEMINI_API}/models/gemini-2.5-flash-image:generateContent?key=${encodeURIComponent(key)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{
-          parts: [
-            { text: `${generatedCopy.image_prompt}\nKeep the exact product from the supplied reference image recognizable and accurate.` },
-            {
-              inline_data: {
-                mime_type: reference.mimeType,
-                data: reference.bytes.toString("base64"),
-              },
-            },
-          ],
-        }],
-        generationConfig: {
-          responseModalities: ["TEXT", "IMAGE"],
-          imageConfig: { aspectRatio: "2:3" },
-        },
-      }),
-    }
-  );
-  const data = await responseJson(response, "Gemini reference image generation");
-  const parts = (data.candidates || [])
-    .flatMap((candidate) => candidate.content && candidate.content.parts || []);
-  const imagePart = parts.find((part) => part.inlineData || part.inline_data);
-  const inlineData = imagePart && (imagePart.inlineData || imagePart.inline_data);
-  if (!inlineData || !inlineData.data) throw new Error("Gemini did not return image data");
-  return {
-    bytes: Buffer.from(inlineData.data, "base64"),
-    mimeType: inlineData.mimeType || inlineData.mime_type || "image/png",
-  };
-}
-
-async function generateHuggingFaceImage(generatedCopy, requestApi) {
-  if (!process.env.HF_API_TOKEN) throw new Error("HF_API_TOKEN is not set");
-  const response = await requestApi(HF_IMAGE_API, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.HF_API_TOKEN}`,
-      "Content-Type": "application/json",
-      Accept: "image/*",
-    },
-    body: JSON.stringify({
-      inputs: generatedCopy.image_prompt,
-      parameters: { width: 1024, height: 1536 },
-    }),
-  });
-  if (!response.ok) {
-    const detail = (await response.text()).replace(/\s+/g, " ").slice(0, 240);
-    throw new Error(`Hugging Face image generation failed (${response.status})${detail ? `: ${detail}` : ""}`);
-  }
-  const contentType = text(response.headers.get("content-type")).split(";")[0].toLowerCase();
-  if (!contentType.startsWith("image/")) {
-    const detail = (await response.text()).replace(/\s+/g, " ").slice(0, 240);
-    throw new Error(`Hugging Face returned a non-image response${detail ? `: ${detail}` : ""}`);
-  }
-  const bytes = await readLimitedBody(response, MAX_SOURCE_IMAGE_BYTES, "Hugging Face");
-  if (!bytes.length) throw new Error("Hugging Face returned an empty image");
-  return { bytes, mimeType: contentType };
-}
-
-async function generateImage(row, generatedCopy, requestApi) {
-  const failures = [];
-  const geminiKeys = parseKeys(process.env.GEMINI_API_KEY);
-  if (text(row.source_image) && validHttpUrl(text(row.source_image)) && geminiKeys.length) {
-    try {
-      const reference = await fetchReferenceImage(text(row.source_image), requestApi);
-      if (reference) {
-        return await tryKeys(
-          geminiKeys,
-          "Gemini reference image generation",
-          (key) => generateGeminiReferenceImage(row, generatedCopy, reference, requestApi, key)
-        );
-      }
-    } catch (error) {
-      failures.push(`Gemini reference image: ${safeErrorMessage(error)}`);
-    }
-  } else if (text(row.source_image) && !validHttpUrl(text(row.source_image))) {
-    failures.push("Source image URL is not a valid HTTP(S) URL");
-  }
-
-  if (process.env.HF_API_TOKEN) {
-    try {
-      return await generateHuggingFaceImage(generatedCopy, requestApi);
-    } catch (error) {
-      failures.push(safeErrorMessage(error));
-    }
-  }
-  if (!failures.length) {
-    failures.push("Gemini reference generation requires GEMINI_API_KEY and a valid source_image");
-  }
-  if (!process.env.HF_API_TOKEN) failures.push("HF_API_TOKEN is not set for text-to-image fallback");
-  throw new Error(`Image generation failed. ${failures.join("; ")}`);
-}
-
-async function hostImage(image, row, requestApi) {
+async function hostImage(image, row, requestApi, reserveMs = SHEET_UPDATE_RESERVE_MS) {
   if (!process.env.IMGBB_API_KEY) {
     throw new Error("IMGBB_API_KEY is required to host the generated image");
   }
@@ -383,11 +387,130 @@ async function hostImage(image, row, requestApi) {
   form.set("key", process.env.IMGBB_API_KEY);
   form.set("image", image.bytes.toString("base64"));
   form.set("name", `pin-${text(row.id) || "generated"}`);
-  const response = await requestApi(IMGBB_API, { method: "POST", body: form });
+  const response = await requestApi(IMGBB_API, { method: "POST", body: form }, reserveMs);
   const data = await responseJson(response, "ImgBB");
   const imageUrl = data.data && data.data.url;
   if (!validHttpUrl(imageUrl)) throw new Error("ImgBB did not return a public HTTP(S) image URL");
   return imageUrl;
+}
+
+async function generateCloudflareCover(generatedCopy, requestApi) {
+  const accountId = text(process.env.CLOUDFLARE_ACCOUNT_ID);
+  const apiToken = text(process.env.CLOUDFLARE_API_TOKEN);
+  if (String(process.env.ENABLE_CLOUDFLARE_COVER || "true").toLowerCase() !== "true") {
+    return { image: null, skippedReason: "Cloudflare cover generation is disabled" };
+  }
+  if (!accountId || !apiToken) {
+    return { image: null, skippedReason: "Cloudflare credentials are not configured" };
+  }
+  try {
+    const response = await requestApi(
+      `${CLOUDFLARE_AI_API}/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_MODEL}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prompt: generatedCopy.cover_prompt, steps: 4 }),
+      },
+      SHEET_UPDATE_RESERVE_MS
+    );
+    const data = await responseJson(response, "Cloudflare Workers AI");
+    const imageBase64 = data.result && data.result.image;
+    if (typeof imageBase64 !== "string" || !imageBase64.trim()) {
+      throw new Error("Cloudflare Workers AI returned no image data");
+    }
+    return {
+      image: { bytes: Buffer.from(imageBase64, "base64"), mimeType: "image/jpeg" },
+      skippedReason: null,
+    };
+  } catch (error) {
+    return { image: null, skippedReason: safeErrorMessage(error) };
+  }
+}
+
+async function uploadProductImage(sourceUrl, row, index, requestApi) {
+  try {
+    const image = await fetchReferenceImage(sourceUrl, requestApi, SHEET_UPDATE_RESERVE_MS);
+    return {
+      url: await hostImage(image, { ...row, id: `${text(row.id) || "pin"}-product-${index + 1}` }, requestApi, SHEET_UPDATE_RESERVE_MS),
+      provider: "Amazon image via ImgBB",
+      fallbackReason: null,
+    };
+  } catch (error) {
+    return {
+      url: sourceUrl,
+      provider: "Amazon source image URL",
+      fallbackReason: safeErrorMessage(error),
+    };
+  }
+}
+
+async function generateHostedImages(row, generatedCopy, requestApi) {
+  const sourceUrls = parseSourceImageUrls(row.source_image, 4);
+  const coverPromise = (async () => {
+    const cover = await generateCloudflareCover(generatedCopy, requestApi);
+    if (!cover.image) return { coverUrl: "", skippedReason: cover.skippedReason };
+    try {
+      return {
+        coverUrl: await hostImage(
+          cover.image,
+          { ...row, id: `${text(row.id) || "pin"}-cover` },
+          requestApi,
+          SHEET_UPDATE_RESERVE_MS
+        ),
+        skippedReason: null,
+      };
+    } catch (error) {
+      return { coverUrl: "", skippedReason: `ImgBB cover upload failed: ${safeErrorMessage(error)}` };
+    }
+  })();
+  const sourcePromises = sourceUrls.map((url, index) =>
+    uploadProductImage(url, row, index, requestApi)
+  );
+  const [coverResult, ...sourceResults] = await Promise.allSettled([
+    coverPromise,
+    ...sourcePromises,
+  ]);
+  const coverUrl = coverResult.status === "fulfilled" ? coverResult.value.coverUrl : "";
+  const coverSkippedReason = coverResult.status === "fulfilled"
+    ? coverResult.value.skippedReason
+    : safeErrorMessage(coverResult.reason);
+
+  const productResults = sourceResults.map((result, index) =>
+    result.status === "fulfilled"
+      ? result.value
+      : {
+        url: sourceUrls[index],
+        provider: "Amazon source image URL",
+        fallbackReason: safeErrorMessage(result.reason),
+      }
+  );
+  const images = [
+    ...(coverUrl ? [coverUrl] : []),
+    ...productResults.map((result) => result.url),
+  ].filter(Boolean).slice(0, 5);
+  if (!images.length) {
+    const reason = coverSkippedReason || "No valid source_image URLs were provided";
+    throw new Error(`No usable pin images were produced: ${reason}`);
+  }
+  const hostedCount = Number(Boolean(coverUrl)) +
+    productResults.filter((result) => result.provider.includes("ImgBB")).length;
+  return {
+    image: images.join("\n"),
+    image_provider: [
+      coverUrl ? "Cloudflare Workers AI + ImgBB cover" : "",
+      hostedCount > Number(Boolean(coverUrl)) ? "Amazon product images via ImgBB" : "",
+      productResults.some((result) => result.fallbackReason) ? "direct Amazon URL fallback" : "",
+    ].filter(Boolean).join("; ") || "Amazon source images",
+    cover_generated: Boolean(coverUrl),
+    cover_url: coverUrl || null,
+    cover_skipped_reason: coverSkippedReason,
+    image_fallback_reasons: productResults
+      .filter((result) => result.fallbackReason)
+      .map((result) => result.fallbackReason),
+  };
 }
 
 async function parseRequestBody(req) {
@@ -401,8 +524,12 @@ async function parseRequestBody(req) {
   }
 }
 
-export default async (req) => {
+export default async (req, options = {}) => {
   const startedAt = Date.now();
+  const requestedDeadline = Number(options.deadlineMs);
+  const deadlineMs = Number.isFinite(requestedDeadline) && requestedDeadline > 0
+    ? Math.min(FUNCTION_DEADLINE_MS, requestedDeadline)
+    : FUNCTION_DEADLINE_MS;
   try {
     if (req && req.method && req.method !== "POST") {
       return json({ error: "Method not allowed" }, 405);
@@ -419,7 +546,7 @@ export default async (req) => {
       return json({ error: "Unauthorized" }, 401);
     }
 
-    const rows = await getRows({ timeoutMs: remainingTimeoutMs(startedAt) });
+    const rows = await getRows({ timeoutMs: remainingTimeoutMs(startedAt, deadlineMs) });
     const row = body && body.id != null
       ? rows.find((item) => String(item.id) === String(body.id))
       : rows.find((item) => status(item) === "pending" && missingContent(item));
@@ -429,9 +556,7 @@ export default async (req) => {
     }
 
     const needsCopy = !text(row.ai_title) || !text(row.ai_description);
-    const needsImage =
-      !validHttpUrl(text(row.image)) ||
-      Boolean(body && validHttpUrl(text(row.source_image)));
+    const needsImage = parsePinImageUrls(row.image).length === 0;
     if (!needsCopy && !needsImage) {
       return json({
         ok: true,
@@ -441,38 +566,78 @@ export default async (req) => {
         ai_title: row.ai_title,
         ai_description: row.ai_description,
         image: row.image,
+        copy_provider: "existing",
+        image_provider: "existing",
       });
     }
 
     const mockCopy = process.env.PINQUEUE_MOCK_COPY === "true";
     const mockImage = process.env.PINQUEUE_MOCK_IMAGE === "true";
-    if (needsImage && !mockImage && !process.env.IMGBB_API_KEY) {
-      return json({ error: "IMGBB_API_KEY is required to host the generated image" }, 500);
-    }
     const geminiKeys = parseKeys(process.env.GEMINI_API_KEY);
-    if (needsImage && !mockImage && !process.env.HF_API_TOKEN && !geminiKeys.length) {
-      return json({ error: "Set GEMINI_API_KEY or HF_API_TOKEN to generate a pin image" }, 500);
-    }
     const nvidiaKeys = parseKeys(process.env.NVIDIA_API_KEY);
     const openRouterKeys = parseKeys(process.env.OPENROUTER_API_KEY);
-    if (needsCopy && !mockCopy && !nvidiaKeys.length && !openRouterKeys.length && !geminiKeys.length) {
-      return json({ error: "Set NVIDIA_API_KEY, OPENROUTER_API_KEY, or GEMINI_API_KEY to generate AI copy" }, 500);
+    if (needsCopy && !mockCopy && !geminiKeys.length && !openRouterKeys.length && !nvidiaKeys.length) {
+      return json({ error: "Set GEMINI_API_KEY, OPENROUTER_API_KEY, or optionally NVIDIA_API_KEY to generate AI copy" }, 500);
     }
 
-    const requestApi = (url, options) => {
+    const requestApi = async (
+      url,
+      options,
+      reserveMs = FALLBACK_RESERVE_MS,
+      maxTimeoutMs = REQUEST_TIMEOUT_MS
+    ) => {
+      const timeoutMs = Math.min(
+        REQUEST_TIMEOUT_MS,
+        maxTimeoutMs,
+        remainingTimeoutMs(startedAt, deadlineMs) - reserveMs
+      );
+      if (timeoutMs <= 0) {
+        throw new Error("Generation time reserved for source-image fallback and Sheet update");
+      }
+      if (maxTimeoutMs === LLM_TIMEOUT_MS) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const response = await fetch(url, {
+            ...options,
+            signal: controller.signal,
+          });
+          const responseBody = await response.arrayBuffer();
+          return new Response(responseBody, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        } catch (error) {
+          if (controller.signal.aborted) {
+            throw new Error(`LLM request timed out after ${timeoutMs} ms`);
+          }
+          throw error;
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
       return fetch(url, {
         ...options,
-        signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remainingTimeoutMs(startedAt))),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     };
 
     const hasCopyProvider = Boolean(nvidiaKeys.length || openRouterKeys.length || geminiKeys.length);
-    const needsModel = hasCopyProvider && ((needsCopy && !mockCopy) || (needsImage && !mockImage));
-    const generatedCopy = needsModel ? await generateCopyAndPrompt(row, requestApi) : null;
+    const needsModel = hasCopyProvider && !mockCopy && (needsCopy || (needsImage && !mockImage));
+    const requestCopyApi = (url, options) =>
+      requestApi(url, options, FALLBACK_RESERVE_MS, LLM_TIMEOUT_MS);
+    const generatedCopy = needsModel
+      ? await generateCopyAndPrompt(row, requestCopyApi)
+      : {
+        hook_text: "AMAZON INDIA FINDS",
+        cover_prompt: `${imagePrompt(row)} Center bold, legible white typography displaying exactly "AMAZON INDIA FINDS".`,
+        provider: mockCopy ? "mock" : "existing",
+      };
     const product = text(row.product) || "Product";
     const aiTitle = text(row.ai_title) || (
       mockCopy
-        ? `${product.slice(0, 82)} | Pinterest Pin`.slice(0, 100)
+        ? `${product.slice(0, 82)} | Pinterest Pin`.slice(0, 99)
         : generatedCopy.ai_title
     );
     const aiDescription = text(row.ai_description) || (
@@ -481,15 +646,22 @@ export default async (req) => {
         : generatedCopy.ai_description
     );
     let imageUrl = text(row.image);
+    let imageProvider = null;
+    let coverGenerated = false;
+    let coverUrl = null;
+    let coverSkippedReason = null;
+    let imageFallbackReasons = [];
     if (needsImage && mockImage) {
       imageUrl = `https://picsum.photos/seed/generated-${encodeURIComponent(row.id)}/600/900`;
+      imageProvider = "mock";
     } else if (needsImage) {
-      const image = await generateImage(
-        row,
-        { image_prompt: generatedCopy ? generatedCopy.image_prompt : imagePrompt(row) },
-        requestApi
-      );
-      imageUrl = await hostImage(image, row, requestApi);
+      const result = await generateHostedImages(row, generatedCopy, requestApi);
+      imageUrl = result.image;
+      imageProvider = result.image_provider;
+      coverGenerated = result.cover_generated;
+      coverUrl = result.cover_url;
+      coverSkippedReason = result.cover_skipped_reason;
+      imageFallbackReasons = result.image_fallback_reasons;
     }
     const updated = {
       ...row,
@@ -498,24 +670,37 @@ export default async (req) => {
       image: imageUrl,
     };
 
-    await updateRow(
-      {
-        id: row.id,
-        ai_title: updated.ai_title,
-        ai_description: updated.ai_description,
-        image: updated.image,
-      },
-      { timeoutMs: remainingTimeoutMs(startedAt) }
-    );
+    if (options.persist !== false) {
+      await updateRow(
+        {
+          id: row.id,
+          ai_title: updated.ai_title,
+          ai_description: updated.ai_description,
+          image: updated.image,
+        },
+        { timeoutMs: remainingTimeoutMs(startedAt, deadlineMs) }
+      );
+    }
 
     return json({
       ok: true,
       generated: true,
+      persisted: options.persist !== false,
       mock: (needsCopy && mockCopy) || (needsImage && mockImage),
       id: row.id,
       ai_title: updated.ai_title,
       ai_description: updated.ai_description,
       image: updated.image,
+      copy_provider: needsCopy
+        ? (generatedCopy ? generatedCopy.provider : mockCopy ? "mock" : null)
+        : "existing",
+      image_provider: imageProvider || (needsImage ? "mock" : "existing"),
+      hook_text: generatedCopy && generatedCopy.hook_text || null,
+      cover_prompt: generatedCopy && generatedCopy.cover_prompt || null,
+      cover_generated: coverGenerated,
+      cover_url: coverUrl,
+      cover_skipped_reason: coverSkippedReason,
+      image_fallback_reasons: imageFallbackReasons,
       row: updated,
     });
   } catch (error) {

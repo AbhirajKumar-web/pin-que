@@ -32,6 +32,7 @@ function redactSecrets(value) {
     "GEMINI_API_KEY",
     "HF_API_TOKEN",
     "IMGBB_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
   ]) {
     for (const secret of String(process.env[name] || "").split(",").map((entry) => entry.trim()).filter(Boolean)) {
       message = message.split(secret).join("[redacted]");
@@ -56,21 +57,28 @@ try {
   if (error.code !== "ENOENT") throw error;
 }
 
-const SHEET_MODE = process.env.SHEET_API_URL && process.env.SHEET_TOKEN ? "LIVE" : "MOCK";
+const TEST_FIXTURE = process.env.PINQUEUE_TEST_FIXTURE === "true";
+const SHEET_MODE = !TEST_FIXTURE && process.env.SHEET_API_URL && process.env.SHEET_TOKEN ? "LIVE" : "MOCK";
 const NVIDIA_KEYS = parseKeys(process.env.NVIDIA_API_KEY);
 const OPENROUTER_KEYS = parseKeys(process.env.OPENROUTER_API_KEY);
 const GEMINI_KEYS = parseKeys(process.env.GEMINI_API_KEY);
+const CLOUDFLARE_CONFIGURED = Boolean(
+  process.env.CLOUDFLARE_ACCOUNT_ID &&
+  process.env.CLOUDFLARE_API_TOKEN &&
+  String(process.env.ENABLE_CLOUDFLARE_COVER || "true").toLowerCase() === "true"
+);
 const providerSummary = (name, keys) => `${name} (${keys} ${keys === 1 ? "key" : "keys"})`;
 const COPY_PROVIDERS = [
-  providerSummary("NVIDIA NIM", NVIDIA_KEYS.length),
-  providerSummary("OpenRouter", OPENROUTER_KEYS.length),
   providerSummary("Gemini", GEMINI_KEYS.length),
+  providerSummary("OpenRouter", OPENROUTER_KEYS.length),
+  providerSummary("NVIDIA NIM (optional last fallback)", NVIDIA_KEYS.length),
 ];
 const COPY_MODE = NVIDIA_KEYS.length || OPENROUTER_KEYS.length || GEMINI_KEYS.length
   ? `LIVE (${COPY_PROVIDERS.join(", ")})`
   : `MOCK (${COPY_PROVIDERS.join(", ")})`;
 const IMAGE_MODE =
-  process.env.IMGBB_API_KEY && (GEMINI_KEYS.length || process.env.HF_API_TOKEN)
+  (CLOUDFLARE_CONFIGURED && process.env.IMGBB_API_KEY) ||
+  (process.env.IMGBB_API_KEY && (GEMINI_KEYS.length || process.env.HF_API_TOKEN))
     ? "LIVE"
     : "MOCK";
 const PINTEREST_DRY_RUN = String(process.env.DRY_RUN || "true").toLowerCase() !== "false";
@@ -91,11 +99,22 @@ const mk = (id, product, key, link, title, status, fail = "") => ({
   status, fail_reason: fail, updated_at: "",
 });
 let rows = [
-  mk(1, "Matte Black Ceramic Pour-Over Coffee Dripper Set", "coffee", "amzn.to/3pqCoffee01", "Matte Black Pour-Over Dripper", "Pending"),
-  mk(2, "Cordless Brass & Matte Black LED Desk Lamp", "lamp", "amzn.to/3pqLamp02", "Cordless Brass Desk Lamp", "Approved"),
-  mk(3, "Ribbed Borosilicate Iced Coffee Tumbler with Bamboo Lid", "tumbler", "amzn.to/3pqTumbler03", "Ribbed Glass Iced Coffee Tumbler", "Approved"),
-  mk(4, "Charcoal Felt & Walnut Bedside Valet Organizer Tray", "tray", "amzn.to/3pqTray04", "Walnut and Felt Valet Tray", "Posted"),
-  mk(5, "Speckled Stoneware Matcha Bowl & Bamboo Whisk Set", "matcha", "amzn.to/3pqMatcha05", "Speckled Matcha Bowl Set", "Failed", "Image could not be fetched"),
+  ...(TEST_FIXTURE
+    ? [{
+      ...mk("test-carousel", "Amazon India budget desk setup lamp", "test-carousel", "https://www.amazon.in/", "", "Pending"),
+      image: "",
+      source_image: "https://picsum.photos/seed/pinqueue-cover-test-one/600/900 https://picsum.photos/seed/pinqueue-cover-test-two/600/900",
+      ai_title: "",
+      ai_description: "",
+      board: "Amazon India Finds",
+    }]
+    : [
+      mk(1, "Matte Black Ceramic Pour-Over Coffee Dripper Set", "coffee", "amzn.to/3pqCoffee01", "Matte Black Pour-Over Dripper", "Pending"),
+      mk(2, "Cordless Brass & Matte Black LED Desk Lamp", "lamp", "amzn.to/3pqLamp02", "Cordless Brass Desk Lamp", "Approved"),
+      mk(3, "Ribbed Borosilicate Iced Coffee Tumbler with Bamboo Lid", "tumbler", "amzn.to/3pqTumbler03", "Ribbed Glass Iced Coffee Tumbler", "Approved"),
+      mk(4, "Charcoal Felt & Walnut Bedside Valet Organizer Tray", "tray", "amzn.to/3pqTray04", "Walnut and Felt Valet Tray", "Posted"),
+      mk(5, "Speckled Stoneware Matcha Bowl & Bamboo Whisk Set", "matcha", "amzn.to/3pqMatcha05", "Speckled Matcha Bowl Set", "Failed", "Image could not be fetched"),
+    ]),
 ];
 
 const send = (res, status, body, type = "application/json") => {
@@ -200,7 +219,7 @@ const server = http.createServer(async (req, res) => {
       if (SHEET_MODE !== "MOCK") return send(res, 404, "Not found", "text/plain");
       return await fakeSheet(req, res, url);
     }
-    const functionMatch = /^\/\.netlify\/functions\/(queue|post-pin|generate-pin)$/.exec(url.pathname);
+    const functionMatch = /^\/\.netlify\/functions\/(queue|post-pin|generate-pin|automation-status|automation-run)$/.exec(url.pathname);
     if (functionMatch) return await runFunction(functionMatch[1], req, res);
     return await serveStatic(req, res, url);
   } catch (error) {
@@ -213,9 +232,10 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`Pin Queue local test server running at http://localhost:${PORT}`);
   console.log(`[dev-server] Google Sheet: ${SHEET_MODE}`);
+  if (TEST_FIXTURE) console.log("[dev-server] Test fixture: in-memory Pending carousel row");
   console.log(`[dev-server] Copy LLM: ${COPY_MODE}`);
   console.log(
-    `[dev-server] Image Generation: ${IMAGE_MODE} (Gemini keys: ${GEMINI_KEYS.length}, Hugging Face configured: ${process.env.HF_API_TOKEN ? "yes" : "no"}, ImgBB configured: ${process.env.IMGBB_API_KEY ? "yes" : "no"})`
+    `[dev-server] Image Generation: ${IMAGE_MODE} (Cloudflare cover: ${CLOUDFLARE_CONFIGURED ? "configured" : "unavailable"}, Gemini keys: ${GEMINI_KEYS.length}, Hugging Face configured: ${process.env.HF_API_TOKEN ? "yes" : "no"}, ImgBB configured: ${process.env.IMGBB_API_KEY ? "yes" : "no"})`
   );
   console.log(
     `[dev-server] Pinterest: ${PINTEREST_DRY_RUN ? "DRY_RUN" : "LIVE"} (${PINTEREST_ENVIRONMENT})`

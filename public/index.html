@@ -44,6 +44,11 @@
       animation: shimmer 1.2s ease-in-out infinite;
       background-color: #ece9e3;
     }
+    @keyframes status-pulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.3); }
+      50% { opacity: 0.65; box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
+    }
+    .status-pulse { animation: status-pulse 1.8s ease-in-out infinite; }
   </style>
 </head>
 <body class="min-h-screen bg-[#faf8f5] text-[#201515] antialiased pb-20 md:pb-0">
@@ -84,12 +89,12 @@
         </button>
       </nav>
 
-      <!-- Bottom Status Pill (read-only 4/day, links to Settings) -->
+      <!-- Bottom Status Pill (read-only 3/day, links to Settings) -->
       <div class="border-t border-[#ece9e3] pt-4">
         <button type="button" id="sidebar-status-btn" class="flex w-full items-center justify-between rounded-lg border border-[#e7e4de] bg-[#faf8f5] px-3 py-2 text-xs font-medium text-[#201515] transition hover:border-[#d5d0c8]">
           <span class="flex items-center gap-2">
-            <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
-            <span>4/day · Scheduled</span>
+            <span class="status-pulse h-2 w-2 rounded-full bg-emerald-500"></span>
+            <span>3/day · Scheduled</span>
           </span>
           <i data-lucide="chevron-right" class="h-3.5 w-3.5 text-[#8a847c]"></i>
         </button>
@@ -112,6 +117,26 @@
       </header>
 
       <main class="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
+
+        <section id="autopilot-status-bar" class="mb-6 rounded-xl border border-emerald-200 bg-white p-4 shadow-sm sm:p-5" aria-label="Autopilot status">
+          <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="autopilot-mode-pill" class="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+                  <span id="autopilot-mode-dot" class="status-pulse h-2 w-2 rounded-full bg-emerald-500"></span>
+                  <span id="autopilot-mode-label">Autopilot Active (3/day)</span>
+                </span>
+                <span id="autopilot-next-run" class="text-xs font-medium text-[#57524c]">Next Scheduled Run —</span>
+              </div>
+              <p id="autopilot-queue-summary" class="text-xs text-[#6b6660]">Loading queue status…</p>
+            </div>
+            <button type="button" id="btn-run-autopilot" class="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-[#201515] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#3b2c2c] disabled:cursor-wait disabled:opacity-60">
+              <i data-lucide="play" class="h-4 w-4"></i>
+              <span>Run Autopilot Now</span>
+            </button>
+          </div>
+          <p id="autopilot-run-message" class="mt-3 hidden rounded-lg bg-[#faf8f5] px-3 py-2 text-xs font-medium text-[#57524c]" role="status" aria-live="polite"></p>
+        </section>
 
         <!-- ==================== 1. QUEUE ==================== -->
         <section id="screen-queue" class="screen-section space-y-6">
@@ -256,6 +281,10 @@
 
             <!-- Editable Copy Panel -->
             <div class="md:col-span-7 space-y-4 rounded-xl zap-card p-5 sm:p-6">
+              <div class="border-b border-[#f1eee9] pb-3">
+                <h2 class="text-sm font-semibold text-[#201515]">Manual Overrides</h2>
+                <p class="mt-1 text-xs text-[#756f68]">Optional — Pending rows auto-generate and post on schedule without manual approval.</p>
+              </div>
               <div class="space-y-1.5">
                 <div class="flex items-center justify-between text-xs">
                   <label for="preview-title-input" class="font-semibold text-[#201515]">AI Title</label>
@@ -267,9 +296,9 @@
               <div class="space-y-1.5">
                 <div class="flex items-center justify-between text-xs">
                   <label for="preview-desc-input" class="font-semibold text-[#201515]">AI Description</label>
-                  <span id="preview-desc-count" class="font-mono text-[#756f68]">0/400</span>
+                  <span id="preview-desc-count" class="font-mono text-[#756f68]">0/500</span>
                 </div>
-                <textarea id="preview-desc-input" rows="5" maxlength="400" class="w-full resize-none rounded-lg border border-[#dcd7cf] bg-white px-3.5 py-2.5 text-sm text-[#201515] leading-relaxed focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15"></textarea>
+                <textarea id="preview-desc-input" rows="5" maxlength="500" class="w-full resize-none rounded-lg border border-[#dcd7cf] bg-white px-3.5 py-2.5 text-sm text-[#201515] leading-relaxed focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15"></textarea>
               </div>
 
               <button type="button" id="btn-preview-generate-ai" class="w-full rounded-lg border border-[#ff4f00] bg-white px-4 py-2.5 text-sm font-semibold text-[#c23b00] transition hover:bg-[#fff7f2]">
@@ -303,13 +332,13 @@
             </div>
 
             <div class="divide-y divide-[#f1eee9] rounded-xl zap-card">
-              <!-- Read-only 4/day chip -->
+              <!-- Read-only 3/day chip -->
               <div class="flex items-center justify-between gap-4 p-5">
                 <div>
                   <p class="text-sm font-semibold text-[#201515]">Posting schedule</p>
-                  <p class="mt-0.5 text-xs text-[#6b6660]">Posting schedule is controlled in Netlify (netlify.toml · 4/day UTC)</p>
+                  <p class="mt-0.5 text-xs text-[#6b6660]">Posting schedule is controlled in Netlify (netlify.toml · 3/day UTC)</p>
                 </div>
-                <span class="inline-flex items-center rounded-full border border-[#e7e4de] bg-[#faf8f5] px-3 py-1 text-xs font-semibold text-[#201515]">4/day</span>
+                <span class="inline-flex items-center rounded-full border border-[#e7e4de] bg-[#faf8f5] px-3 py-1 text-xs font-semibold text-[#201515]">3/day</span>
               </div>
 
               <!-- Board default -->
@@ -416,11 +445,15 @@
       <div class="space-y-1.5">
         <div class="flex items-center justify-between text-xs">
           <label for="drawer-desc-input" class="font-semibold text-[#201515]">AI Description</label>
-          <span id="drawer-desc-count" class="font-mono text-[#756f68]">0/400</span>
+          <span id="drawer-desc-count" class="font-mono text-[#756f68]">0/500</span>
         </div>
-        <textarea id="drawer-desc-input" rows="5" maxlength="400" class="w-full resize-none rounded-lg border border-[#dcd7cf] bg-white px-3 py-2 text-sm text-[#201515] leading-relaxed focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15"></textarea>
+        <textarea id="drawer-desc-input" rows="5" maxlength="500" class="w-full resize-none rounded-lg border border-[#dcd7cf] bg-white px-3 py-2 text-sm text-[#201515] leading-relaxed focus:border-[#ff4f00] focus:outline-none focus:ring-2 focus:ring-[#ff4f00]/15"></textarea>
       </div>
 
+      <div class="border-t border-[#f1eee9] pt-3">
+        <h3 class="text-xs font-semibold text-[#201515]">Manual Overrides</h3>
+        <p class="mt-1 text-[11px] leading-relaxed text-[#756f68]">Optional — Pending rows auto-generate and post on schedule without manual approval.</p>
+      </div>
       <button type="button" id="btn-drawer-generate-ai" class="w-full rounded-lg border border-[#ff4f00] bg-white py-2 text-xs font-semibold text-[#c23b00] transition hover:bg-[#fff7f2]">
         Generate AI Copy &amp; Image
       </button>
@@ -612,7 +645,8 @@
       rejected: "bg-stone-100 text-stone-600 border-stone-200",
       retried: "bg-amber-50 text-amber-800 border-amber-200",
       added: "bg-sky-50 text-sky-800 border-sky-200",
-      edited: "bg-violet-50 text-violet-800 border-violet-200"
+      edited: "bg-violet-50 text-violet-800 border-violet-200",
+      automation: "bg-emerald-50 text-emerald-800 border-emerald-200"
     };
 
     const state = {
@@ -624,6 +658,11 @@
       drawerRowId: null,
       drawerDirty: false,
       previewRowId: null,
+      previewSlideIndex: 0,
+      automation: null,
+      automationLoading: true,
+      countdownTimer: null,
+      automationRunning: false,
       loading: false,
       loadError: "",
       refreshTimer: null
@@ -717,6 +756,32 @@
       return s.startsWith("http://") || s.startsWith("https://") || s.startsWith("data:image/");
     }
 
+    function imageUrls(value) {
+      const seen = new Set();
+      return String(value || "").split(/[\s,]+/).map(function (url) {
+        return url.trim();
+      }).filter(function (url) {
+        if (!isValidImageSrc(url) || seen.has(url)) return false;
+        seen.add(url);
+        return true;
+      }).slice(0, 5);
+    }
+
+    function sourceImageUrls(value) {
+      return imageUrls(value).filter(function (url) {
+        try {
+          return new URL(url).protocol === "https:";
+        } catch (_) {
+          return false;
+        }
+      }).slice(0, 4);
+    }
+
+    function previewSlides(row) {
+      const currentImages = imageUrls(row && row.image);
+      return currentImages.length ? currentImages : sourceImageUrls(row && row.source_image);
+    }
+
     function shortUrl(url) {
       try {
         const u = new URL(url);
@@ -747,12 +812,14 @@
     function renderThumbHtml(image, productName, sizeClasses) {
       const letter = escapeHtml(firstLetter(productName));
       const fallback = '<div class="flex h-full w-full items-center justify-center bg-[#f0ede7] text-sm font-semibold text-[#57524c]">' + letter + "</div>";
-      if (!isValidImageSrc(image)) {
+      const slides = imageUrls(image);
+      if (!slides.length) {
         return '<div class="' + sizeClasses + ' overflow-hidden rounded-md border border-[#e7e4de] bg-[#f0ede7]">' + fallback + "</div>";
       }
       return (
-        '<div class="' + sizeClasses + ' overflow-hidden rounded-md border border-[#e7e4de] bg-[#f0ede7]">' +
-        '<img src="' + escapeHtml(image) + '" alt="' + escapeHtml(productName) + '" data-fallback-letter="' + letter + '" class="h-full w-full object-cover" />' +
+        '<div class="' + sizeClasses + ' relative overflow-hidden rounded-md border border-[#e7e4de] bg-[#f0ede7]">' +
+        '<img src="' + escapeHtml(slides[0]) + '" alt="' + escapeHtml(productName) + '" data-fallback-letter="' + letter + '" class="h-full w-full object-cover" />' +
+        (slides.length > 1 ? '<span class="pointer-events-none absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-semibold leading-none text-white">' + slides.length + ' slides</span>' : '') +
         "</div>"
       );
     }
@@ -1067,8 +1134,11 @@
     }
 
     function renderQueue() {
-      const approvedCount = state.rows.filter(function (r) { return r.status === "Approved"; }).length;
-      document.getElementById("pipeline-ready-label").textContent = approvedCount + " ready to post";
+      renderAutopilotStatus();
+      const readyCount = state.rows.filter(function (r) {
+        return r.status === "Pending" || r.status === "Approved";
+      }).length;
+      document.getElementById("pipeline-ready-label").textContent = readyCount + " ready to post";
 
       document.querySelectorAll("#status-filter-bar [data-filter]").forEach(function (b) {
         b.classList.toggle("active", b.dataset.filter === state.filter);
@@ -1127,7 +1197,7 @@
           : '<span class="text-xs text-[#8a847c] italic">(no link)</span>';
         return (
           '<tr data-open-drawer="' + escapeHtml(r.id) + '" class="cursor-pointer transition hover:bg-[#faf8f5]">' +
-          '<td class="py-3 pl-4 pr-3">' + renderThumbHtml(r.image, r.product, "h-12 w-9") + "</td>" +
+          '<td class="py-3 pl-4 pr-3">' + renderThumbHtml(r.image || r.source_image, r.product, "h-12 w-9") + "</td>" +
           '<td class="py-3 px-3 font-medium"><span class="' + nameClass + '">' + escapeHtml(nameLabel) + "</span>" + missingDataBadgeHtml(r) + "</td>" +
           '<td class="py-3 px-3">' + linkCell + "</td>" +
           '<td class="py-3 pl-3 pr-4 text-right">' + badge(r.status) + "</td>" +
@@ -1143,7 +1213,7 @@
           : '<span class="mt-0.5 block text-xs text-[#8a847c] italic">(no link)</span>';
         return (
           '<div data-open-drawer="' + escapeHtml(r.id) + '" class="flex cursor-pointer items-center gap-3.5 rounded-xl zap-card p-3 active:bg-[#faf8f5]">' +
-          renderThumbHtml(r.image, r.product, "h-14 w-11 shrink-0") +
+          renderThumbHtml(r.image || r.source_image, r.product, "h-14 w-11 shrink-0") +
           '<div class="min-w-0 flex-1">' +
           '<p class="truncate text-sm font-medium"><span class="' + nameClass + '">' + escapeHtml(nameLabel) + "</span>" + missingDataBadgeHtml(r) + "</p>" +
           linkCell + "</div>" +
@@ -1184,7 +1254,7 @@
       document.getElementById("drawer-status-badge").innerHTML = badge(row.status);
       document.getElementById("drawer-id-label").textContent = row.id;
       const thumbEl = document.getElementById("drawer-thumb");
-      thumbEl.innerHTML = renderThumbHtml(row.image, row.product, "h-24 w-full");
+      thumbEl.innerHTML = renderThumbHtml(row.image || row.source_image, row.product, "h-24 w-full");
       attachImageFallbacks(thumbEl);
 
       document.getElementById("drawer-product-name").innerHTML = escapeHtml(displayProductName(row)) + missingDataBadgeHtml(row);
@@ -1229,7 +1299,7 @@
         sourceImageLink.classList.add("hidden");
       }
       document.getElementById("drawer-title-count").textContent = titleInput.value.length + "/100";
-      document.getElementById("drawer-desc-count").textContent = descInput.value.length + "/400";
+      document.getElementById("drawer-desc-count").textContent = descInput.value.length + "/500";
 
       const approveBtn = document.getElementById("btn-drawer-approve");
       const rejectBtn = document.getElementById("btn-drawer-reject");
@@ -1266,7 +1336,31 @@
       }).join("");
 
       const mediaEl = document.getElementById("preview-pin-media");
-      mediaEl.innerHTML = renderThumbHtml(row.image, row.product, "h-full w-full");
+      const slides = previewSlides(row);
+      if (state.previewSlideIndex >= slides.length) state.previewSlideIndex = 0;
+      const slideIndex = state.previewSlideIndex;
+      if (!slides.length) {
+        mediaEl.innerHTML = renderThumbHtml("", row.product, "h-full w-full");
+      } else {
+        const letter = escapeHtml(firstLetter(row.product));
+        const slideControls = slides.length > 1
+          ? '<button type="button" data-slide-step="-1" aria-label="Previous slide" class="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-black/55 px-3 py-1 text-3xl leading-none text-white shadow transition hover:bg-black/75">‹</button>' +
+            '<button type="button" data-slide-step="1" aria-label="Next slide" class="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-black/55 px-3 py-1 text-3xl leading-none text-white shadow transition hover:bg-black/75">›</button>' +
+            '<div class="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/70 to-transparent px-3 pb-3 pt-8">' +
+            '<span class="rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-semibold text-white">' + (slideIndex + 1) + " / " + slides.length + " · " + (slideIndex === 0 ? "AI Cover" : "Product") + "</span>" +
+            '<div class="flex items-center gap-1.5">' + slides.map(function (_src, index) {
+              return '<button type="button" data-preview-slide="' + index + '" aria-label="Show slide ' + (index + 1) + '"' +
+                (index === slideIndex ? ' aria-current="true"' : "") +
+                ' class="h-2.5 w-2.5 rounded-full border border-white transition ' +
+                (index === slideIndex ? "bg-white" : "bg-white/35 hover:bg-white/75") + '"></button>';
+            }).join("") + "</div></div>"
+          : "";
+        mediaEl.innerHTML =
+          '<div class="relative h-full w-full bg-[#f0ede7]">' +
+          '<img src="' + escapeHtml(slides[slideIndex]) + '" alt="' + escapeHtml(displayProductName(row)) + '" data-fallback-letter="' + letter + '" class="h-full w-full object-cover" />' +
+          slideControls +
+          "</div>";
+      }
       attachImageFallbacks(mediaEl);
 
       document.getElementById("preview-card-board").textContent = row.board || "No board";
@@ -1282,10 +1376,153 @@
       titleIn.value = row.ai_title;
       descIn.value = row.ai_description;
       document.getElementById("preview-title-count").textContent = row.ai_title.length + "/100";
-      document.getElementById("preview-desc-count").textContent = row.ai_description.length + "/400";
+      document.getElementById("preview-desc-count").textContent = row.ai_description.length + "/500";
 
       document.getElementById("btn-preview-approve").disabled = row.status === "Approved" || row.status === "Posted" || row.status === "Processing";
       document.getElementById("btn-preview-reject").disabled = row.status === "Rejected" || row.status === "Posted" || row.status === "Processing";
+    }
+
+    function renderAutopilotStatus() {
+      const pill = document.getElementById("autopilot-mode-pill");
+      const dot = document.getElementById("autopilot-mode-dot");
+      const label = document.getElementById("autopilot-mode-label");
+      const summary = document.getElementById("autopilot-queue-summary");
+      if (!pill || !label || !summary) return;
+
+      pill.classList.remove("bg-emerald-50", "text-emerald-800", "bg-amber-50", "text-amber-800", "bg-rose-50", "text-rose-800");
+      if (!state.automation) {
+        label.textContent = state.automationLoading ? "Checking autopilot status…" : "Autopilot status unavailable";
+        pill.classList.add("bg-amber-50", "text-amber-800");
+        dot.classList.remove("bg-emerald-500");
+        dot.classList.add("bg-amber-500");
+        summary.textContent = state.automationLoading ? "Reading runtime mode…" : "Could not read runtime mode. Refresh to retry.";
+        return;
+      }
+
+      const pendingCount = state.rows.filter(function (row) { return row.status === "Pending"; }).length;
+      if (state.automation.dry_run) {
+        label.textContent = "Autopilot · Dry-Run Mode";
+        pill.classList.add("bg-amber-50", "text-amber-800");
+        dot.classList.remove("bg-emerald-500");
+        dot.classList.add("bg-amber-500");
+      } else {
+        label.textContent = "Autopilot Active (3/day)";
+        pill.classList.add("bg-emerald-50", "text-emerald-800");
+        dot.classList.remove("bg-amber-500");
+        dot.classList.add("bg-emerald-500");
+      }
+      summary.textContent = pendingCount + " Pending · " +
+        (state.automation.require_approval
+          ? "Approval required before posting"
+          : "Zero-approval auto-post enabled");
+    }
+
+    async function loadAutomationStatus() {
+      try {
+        const response = await fetch("/.netlify/functions/automation-status");
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const data = await response.json();
+        state.automation = {
+          dry_run: data.dry_run === true,
+          require_approval: data.require_approval === true
+        };
+        state.automationLoading = false;
+        renderAutopilotStatus();
+        updateNextRunCountdown();
+      } catch (error) {
+        state.automation = null;
+        state.automationLoading = false;
+        renderAutopilotStatus();
+      }
+    }
+
+    function nextScheduledRun(now) {
+      const offsetMs = 5.5 * 60 * 60 * 1000;
+      const istNow = new Date(now.getTime() + offsetMs);
+      const hours = [9, 14, 21];
+      for (let dayOffset = 0; dayOffset <= 1; dayOffset++) {
+        const day = new Date(Date.UTC(
+          istNow.getUTCFullYear(),
+          istNow.getUTCMonth(),
+          istNow.getUTCDate() + dayOffset
+        ));
+        for (const hour of hours) {
+          const runAt = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hour) - offsetMs;
+          if (runAt > now.getTime()) {
+            return { timestamp: runAt, hour: hour };
+          }
+        }
+      }
+      return null;
+    }
+
+    function updateNextRunCountdown() {
+      const output = document.getElementById("autopilot-next-run");
+      if (!output) return;
+      const now = new Date();
+      const next = nextScheduledRun(now);
+      if (!next) {
+        output.textContent = "Next Scheduled Run unavailable";
+        return;
+      }
+      const remainingSeconds = Math.max(0, Math.floor((next.timestamp - now.getTime()) / 1000));
+      const hours = Math.floor(remainingSeconds / 3600);
+      const minutes = Math.floor((remainingSeconds % 3600) / 60);
+      const seconds = remainingSeconds % 60;
+      const countdown = hours
+        ? hours + "h " + minutes + "m " + seconds + "s"
+        : minutes + "m " + seconds + "s";
+      const displayHour = next.hour % 12 || 12;
+      const timeLabel = displayHour + ":00 " + (next.hour < 12 ? "AM" : "PM");
+      output.textContent = "Next Scheduled Run " + timeLabel + " IST · in " + countdown;
+    }
+
+    async function runAutopilotNow(button) {
+      if (state.automationRunning) return;
+      const message = document.getElementById("autopilot-run-message");
+      const originalLabel = button.querySelector("span").textContent;
+      const stages = [
+        "Picking next Pending row → Generating copy & cover → Building carousel...",
+        "Generating copy and Slide 1 cover...",
+        "Uploading product slides and assembling carousel...",
+        "Finishing run and refreshing Queue + Log..."
+      ];
+      let stageIndex = 0;
+      state.automationRunning = true;
+      button.disabled = true;
+      button.querySelector("span").textContent = "Autopilot Running…";
+      message.textContent = stages[stageIndex];
+      message.classList.remove("hidden");
+      const progressTimer = setInterval(function () {
+        stageIndex = Math.min(stageIndex + 1, stages.length - 1);
+        message.textContent = stages[stageIndex];
+      }, 2500);
+
+      try {
+        const response = await fetchWithPasswordRetry(function () {
+          return fetch("/.netlify/functions/automation-run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: CONFIG.TOKEN })
+          });
+        });
+        const result = await response.text();
+        if (!response.ok) throw new Error(result || "HTTP " + response.status);
+        logEvent("automation", result);
+        await loadRows({ silent: false });
+        renderLog();
+        message.textContent = result;
+        toast(result, "success");
+      } catch (error) {
+        message.textContent = "Autopilot run failed: " + (error && error.message ? error.message : "Network error");
+        toast(message.textContent, "error");
+      } finally {
+        clearInterval(progressTimer);
+        state.automationRunning = false;
+        button.disabled = false;
+        button.querySelector("span").textContent = originalLabel;
+        renderAutopilotStatus();
+      }
     }
 
     // -------------------- Settings --------------------
@@ -1496,6 +1733,9 @@
       document.querySelectorAll("[data-screen]").forEach(function (b) {
         b.addEventListener("click", function () { switchScreen(b.dataset.screen); });
       });
+      document.getElementById("btn-run-autopilot").addEventListener("click", function () {
+        runAutopilotNow(this);
+      });
       document.getElementById("sidebar-status-btn").addEventListener("click", function () { switchScreen("settings"); });
       document.getElementById("sidebar-create-btn").addEventListener("click", openAddModal);
       document.getElementById("mobile-create-btn").addEventListener("click", openAddModal);
@@ -1571,7 +1811,7 @@
         const d = document.getElementById("drawer-desc-input").value;
         const sourceImage = document.getElementById("drawer-source-image-input").value.trim();
         document.getElementById("drawer-title-count").textContent = t.length + "/100";
-        document.getElementById("drawer-desc-count").textContent = d.length + "/400";
+        document.getElementById("drawer-desc-count").textContent = d.length + "/500";
         const sourceImageLink = document.getElementById("drawer-source-image-link");
         sourceImageLink.href = sourceImage ? safeUrl(sourceImage) : "#";
         sourceImageLink.textContent = sourceImage ? "Open source image" : "";
@@ -1630,6 +1870,31 @@
       // Pin Preview interactions
       document.getElementById("preview-product-select").addEventListener("change", function (e) {
         state.previewRowId = e.target.value;
+        state.previewSlideIndex = 0;
+        renderPreview();
+      });
+      document.getElementById("preview-pin-media").addEventListener("click", function (e) {
+        const slideButton = e.target.closest("[data-preview-slide]");
+        const stepButton = e.target.closest("[data-slide-step]");
+        const slides = previewSlides(currentPreviewRow());
+        if (slideButton) {
+          state.previewSlideIndex = Number(slideButton.dataset.previewSlide);
+          renderPreview();
+        } else if (stepButton && slides.length > 1) {
+          const step = Number(stepButton.dataset.slideStep);
+          state.previewSlideIndex = (state.previewSlideIndex + step + slides.length) % slides.length;
+          renderPreview();
+        }
+      });
+      document.addEventListener("keydown", function (e) {
+        if (state.screen !== "preview" || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+        const target = e.target;
+        if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+        const slides = previewSlides(currentPreviewRow());
+        if (slides.length < 2) return;
+        e.preventDefault();
+        const step = e.key === "ArrowRight" ? 1 : -1;
+        state.previewSlideIndex = (state.previewSlideIndex + step + slides.length) % slides.length;
         renderPreview();
       });
       document.getElementById("btn-preview-generate-ai").addEventListener("click", function () {
@@ -1641,7 +1906,7 @@
         const t = document.getElementById("preview-title-input").value;
         const d = document.getElementById("preview-desc-input").value;
         document.getElementById("preview-title-count").textContent = t.length + "/100";
-        document.getElementById("preview-desc-count").textContent = d.length + "/400";
+        document.getElementById("preview-desc-count").textContent = d.length + "/500";
         document.getElementById("preview-card-title").textContent = t;
         document.getElementById("preview-card-desc").textContent = d;
       }
@@ -1710,6 +1975,9 @@
       state.settings = lsGet(STORAGE_KEYS.SETTINGS, state.settings);
       state.logs = lsGet(STORAGE_KEYS.LOGS, []);
       bindEvents();
+      loadAutomationStatus();
+      if (state.countdownTimer) clearInterval(state.countdownTimer);
+      state.countdownTimer = setInterval(updateNextRunCountdown, 1000);
       loadRows({ silent: false });
 
       if (state.refreshTimer) clearInterval(state.refreshTimer);

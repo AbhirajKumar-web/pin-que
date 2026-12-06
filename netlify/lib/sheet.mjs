@@ -17,6 +17,7 @@ const SECRET_ENV_NAMES = [
   "GEMINI_API_KEY",
   "HF_API_TOKEN",
   "IMGBB_API_KEY",
+  "CLOUDFLARE_API_TOKEN",
 ];
 
 export function redactSecrets(value) {
