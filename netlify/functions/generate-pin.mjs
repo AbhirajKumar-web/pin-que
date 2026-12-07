@@ -84,6 +84,19 @@ function parsePinImageUrls(value) {
     .slice(0, 5);
 }
 
+function hostedCoverUrl(value) {
+  const firstUrl = parsePinImageUrls(value)[0];
+  if (!firstUrl) return null;
+  try {
+    const url = new URL(firstUrl);
+    return url.protocol === "https:" && url.hostname.toLowerCase() === "i.ibb.co"
+      ? firstUrl
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function missingContent(row) {
   return !text(row.ai_title) || !text(row.ai_description) || !parsePinImageUrls(row.image).length;
 }
@@ -217,8 +230,14 @@ async function responseJson(response, provider) {
     data = null;
   }
   if (!response.ok) {
-    const detail = text(data && (data.error && (data.error.message || data.error) || data.message));
-    throw new Error(`${provider} request failed (${response.status})${detail ? `: ${detail.slice(0, 240)}` : ""}`);
+    const listedErrors = data && Array.isArray(data.errors)
+      ? data.errors
+        .map((item) => text(item && (item.message || item.code)))
+        .filter(Boolean)
+        .join("; ")
+      : "";
+    const detail = text(data && (data.error && (data.error.message || data.error) || data.message)) || listedErrors;
+    throw new Error(`${provider} request failed (${response.status})${detail ? `: ${detail}` : ""}`);
   }
   if (!data) throw new Error(`${provider} returned invalid JSON`);
   return data;
@@ -448,7 +467,12 @@ async function uploadProductImage(sourceUrl, row, index, requestApi) {
 }
 
 async function generateHostedImages(row, generatedCopy, requestApi) {
-  const sourceUrls = parseSourceImageUrls(row.source_image, 4);
+  const sourceImageUrls = parseSourceImageUrls(row.source_image, 4);
+  const existingImageUrls = parsePinImageUrls(row.image)
+    .filter((url) => url !== hostedCoverUrl(row.image));
+  const sourceUrls = sourceImageUrls.length
+    ? sourceImageUrls
+    : existingImageUrls.slice(0, 4);
   const coverPromise = (async () => {
     const cover = await generateCloudflareCover(generatedCopy, requestApi);
     if (!cover.image) return { coverUrl: "", skippedReason: cover.skippedReason };
@@ -467,7 +491,13 @@ async function generateHostedImages(row, generatedCopy, requestApi) {
     }
   })();
   const sourcePromises = sourceUrls.map((url, index) =>
-    uploadProductImage(url, row, index, requestApi)
+    sourceImageUrls.length
+      ? uploadProductImage(url, row, index, requestApi)
+      : Promise.resolve({
+        url,
+        provider: "Existing product image URL",
+        fallbackReason: null,
+      })
   );
   const [coverResult, ...sourceResults] = await Promise.allSettled([
     coverPromise,
@@ -507,9 +537,12 @@ async function generateHostedImages(row, generatedCopy, requestApi) {
     cover_generated: Boolean(coverUrl),
     cover_url: coverUrl || null,
     cover_skipped_reason: coverSkippedReason,
-    image_fallback_reasons: productResults
-      .filter((result) => result.fallbackReason)
-      .map((result) => result.fallbackReason),
+    image_fallback_reasons: [
+      ...(coverSkippedReason ? [coverSkippedReason] : []),
+      ...productResults
+        .filter((result) => result.fallbackReason)
+        .map((result) => result.fallbackReason),
+    ],
   };
 }
 
@@ -557,7 +590,8 @@ export default async (req, options = {}) => {
 
     const needsCopy = !text(row.ai_title) || !text(row.ai_description);
     const needsImage = parsePinImageUrls(row.image).length === 0;
-    if (!needsCopy && !needsImage) {
+    const needsCover = !hostedCoverUrl(row.image);
+    if (!needsCopy && !needsImage && !needsCover) {
       return json({
         ok: true,
         generated: false,
@@ -624,7 +658,9 @@ export default async (req, options = {}) => {
     };
 
     const hasCopyProvider = Boolean(nvidiaKeys.length || openRouterKeys.length || geminiKeys.length);
-    const needsModel = hasCopyProvider && !mockCopy && (needsCopy || (needsImage && !mockImage));
+    const needsModel = hasCopyProvider && !mockCopy && (
+      needsCopy || ((needsImage || needsCover) && !mockImage)
+    );
     const requestCopyApi = (url, options) =>
       requestApi(url, options, FALLBACK_RESERVE_MS, LLM_TIMEOUT_MS);
     const generatedCopy = needsModel
@@ -654,7 +690,7 @@ export default async (req, options = {}) => {
     if (needsImage && mockImage) {
       imageUrl = `https://picsum.photos/seed/generated-${encodeURIComponent(row.id)}/600/900`;
       imageProvider = "mock";
-    } else if (needsImage) {
+    } else if (needsCover && !mockImage) {
       const result = await generateHostedImages(row, generatedCopy, requestApi);
       imageUrl = result.image;
       imageProvider = result.image_provider;
@@ -694,7 +730,7 @@ export default async (req, options = {}) => {
       copy_provider: needsCopy
         ? (generatedCopy ? generatedCopy.provider : mockCopy ? "mock" : null)
         : "existing",
-      image_provider: imageProvider || (needsImage ? "mock" : "existing"),
+      image_provider: imageProvider || (needsImage && mockImage ? "mock" : "existing"),
       hook_text: generatedCopy && generatedCopy.hook_text || null,
       cover_prompt: generatedCopy && generatedCopy.cover_prompt || null,
       cover_generated: coverGenerated,
