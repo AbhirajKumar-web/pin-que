@@ -12,6 +12,13 @@ const FALLBACK_RESERVE_MS = 9000;
 const SHEET_UPDATE_RESERVE_MS = 4000;
 const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
 const DESCRIPTION_DISCLOSURE = "#ad As an Amazon Associate I earn from qualifying purchases";
+const BANNED_COPY_PHRASES = [
+  "cozy room vibes",
+  "elevate your space",
+  "transform your space",
+  "budget room decor india",
+  "must-have",
+];
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -119,13 +126,90 @@ function normalizeDescription(value, product) {
 
 function imagePrompt(row) {
   return [
-    "Create a polished, photorealistic Pinterest lifestyle product photograph.",
-    "Vertical portrait composition with a 2:3 aspect ratio, suitable as an elegant product pin.",
+    "Create a crisp, realistic editorial interior photograph in a vertical 2:3 composition.",
+    "Shot on a 50mm prime lens with natural directional window light or warm practical tungsten lighting.",
     `Feature this product: ${text(row.product)}.`,
-    `Style the scene for the Pinterest board "${text(row.board) || "Home Decor"}".`,
-    "Use natural light, refined neutral colors, a clean uncluttered scene, and realistic materials.",
-    "No text, lettering, logos, watermarks, borders, or collage panels.",
+    `Style it in a clean modern Indian bedroom, desk, or living corner suited to the "${text(row.board) || "Home Decor"}" board.`,
+    "Show rich, realistic wood grain, linen, plaster, and matte ceramic textures with sharp focus on the styled product.",
+    "Leave clean negative space in the bottom third for a separate typography overlay.",
+    "No baked-in text, lettering, logos, watermarks, borders, or collage panels; avoid heavy bokeh over the subject, neon tropes, and plastic AI-glow lighting.",
   ].join(" ");
+}
+
+function containsBannedCopy(value) {
+  const lowered = text(value).toLowerCase();
+  return BANNED_COPY_PHRASES.some((phrase) => lowered.includes(phrase));
+}
+
+function normalizeTitle(value, product) {
+  let title = text(value).replace(/\s*\|.*$/, "").replace(/\s+/g, " ").trim();
+  if (!title || containsBannedCopy(title)) {
+    title = `The ${product} Detail That Makes Your Space Feel Finished`;
+  }
+  if (title.length < 50) {
+    title = `${title.replace(/[.!?]+$/, "")} — a room detail worth saving for a warmer, more finished space`;
+  }
+  if (title.length < 50) {
+    title = `A thoughtful ${product} find for a warmer, more personal room refresh`;
+  }
+  return title.slice(0, 75).trimEnd();
+}
+
+function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function splitHookLines(hookText) {
+  const words = text(hookText).split(/\s+/).filter(Boolean);
+  if (words.length <= 1) return [words.join("")];
+  const totalCharacters = words.reduce((sum, word) => sum + word.length, 0) + words.length - 1;
+  const firstLine = [];
+  let firstLineCharacters = 0;
+  for (let index = 0; index < words.length - 1; index++) {
+    const nextLength = firstLineCharacters + (firstLine.length ? 1 : 0) + words[index].length;
+    if (firstLine.length && Math.abs(totalCharacters / 2 - firstLineCharacters) <= Math.abs(totalCharacters / 2 - nextLength)) {
+      break;
+    }
+    firstLine.push(words[index]);
+    firstLineCharacters = nextLength;
+  }
+  return [firstLine.join(" "), words.slice(firstLine.length).join(" ")];
+}
+
+function createCoverOverlaySvg(image, hookText) {
+  const width = 1024;
+  const height = 1536;
+  const horizontalPadding = 104;
+  const safeTextWidth = width - horizontalPadding * 2;
+  const lines = splitHookLines(hookText);
+  const longestLine = Math.max(...lines.map((line) => line.length));
+  const fontSize = Math.max(64, Math.min(112, Math.floor(safeTextWidth / Math.max(1, longestLine * 0.68))));
+  const headlineY = lines.length === 1 ? [1350] : [1265, 1390];
+  const encodedLines = lines.map((line, index) => {
+    const estimatedWidth = line.length * fontSize * 0.78;
+    const fitAttributes = estimatedWidth > safeTextWidth
+      ? ` textLength="${safeTextWidth}" lengthAdjust="spacingAndGlyphs"`
+      : "";
+    return `<text x="512" y="${headlineY[index]}" text-anchor="middle" fill="#fff" font-family="Arial, Helvetica, sans-serif" font-size="${fontSize}" font-weight="800" letter-spacing="1.5" filter="url(#headline-shadow)"${fitAttributes}>${escapeXml(line)}</text>`;
+  }).join("\n");
+  const embeddedImage = image.bytes.toString("base64");
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    "<defs>",
+    '<linearGradient id="bottom-scrim" x1="0" y1="1000" x2="0" y2="1536" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.72"/></linearGradient>',
+    '<filter id="headline-shadow" x="-10%" y="-15%" width="120%" height="130%"><feGaussianBlur in="SourceAlpha" stdDeviation="3"/><feOffset dy="3"/><feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>',
+    "</defs>",
+    `<image x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" href="data:image/jpeg;base64,${embeddedImage}" xlink:href="data:image/jpeg;base64,${embeddedImage}"/>`,
+    '<rect x="0" y="1000" width="1024" height="536" fill="url(#bottom-scrim)"/>',
+    '<text x="512" y="1150" text-anchor="middle" fill="#fff" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" letter-spacing="2.5">SWIPE TO SEE PRODUCT</text>',
+    encodedLines,
+    "</svg>",
+  ].join("\n");
 }
 
 function contentText(value) {
@@ -187,24 +271,29 @@ function validateGeneratedCopy(value, row, provider) {
   const suppliedHook = text(value && value.hook_text).toUpperCase().replace(/\s+/g, " ");
   const hookWords = suppliedHook.split(" ").filter(Boolean);
   const hookText =
-    hookWords.length >= 2 && hookWords.length <= 4 && /^[A-Z0-9 ]+$/.test(suppliedHook)
+    hookWords.length >= 3 &&
+    hookWords.length <= 5 &&
+    /^[A-Z0-9 '-]+$/.test(suppliedHook) &&
+    !containsBannedCopy(suppliedHook)
       ? suppliedHook
-      : "AMAZON INDIA FINDS";
+      : "INSTANT WALL UPGRADE";
   const suppliedCoverPrompt = text(value && value.cover_prompt);
   if (!aiTitle || !aiDescription || !suppliedCoverPrompt) {
     throw new Error(`${provider} response must include ai_title, ai_description, hook_text, and cover_prompt`);
   }
   const coverPrompt = [
-    suppliedCoverPrompt.slice(0, 900),
-    `Create a vertical 2:3 aesthetic lifestyle cover for ${text(row.product)}.`,
-    `Display the exact headline "${hookText}" as bold, clean, legible white typography centered in the image.`,
-    "Keep the product clear, tasteful, and recognizable; no other text, logos, or watermark.",
+    suppliedCoverPrompt.slice(0, 600),
+    `Create a crisp, realistic editorial interior photograph of ${text(row.product)} in a clean modern Indian bedroom, desk, or living corner.`,
+    "Vertical 2:3 aspect ratio, photographed on a 50mm prime lens with natural directional window light or warm practical tungsten lighting.",
+    "Use rich, believable wood grain, linen, plaster, and matte ceramic textures; keep the styled product in sharp focus.",
+    "Leave the bottom third as clean negative space for a separate typography overlay.",
+    "Do not bake in text, lettering, logos, watermarks, or borders. Avoid heavy bokeh blur over the subject, neon tropes, and plastic AI-glow lighting.",
   ].join(" ");
   return {
-    ai_title: aiTitle.slice(0, 99),
+    ai_title: normalizeTitle(aiTitle, text(row.product) || "Product"),
     ai_description: normalizeDescription(aiDescription, text(row.product)),
     hook_text: hookText,
-    cover_prompt: coverPrompt.slice(0, 1200),
+    cover_prompt: coverPrompt.slice(0, 1800),
   };
 }
 
@@ -214,10 +303,11 @@ function copyPrompt(row) {
     `Product: ${text(row.product)}`,
     `Pinterest board: ${text(row.board) || "General"}`,
     'Return only a strict JSON object with string fields "ai_title", "ai_description", "hook_text", and "cover_prompt".',
-    '"ai_title" must be a catchy Pinterest title for Indian shoppers, under 100 characters.',
-    `"ai_description" must be under 500 characters, use natural India-focused Pinterest keywords where relevant (Amazon India finds, budget room decor, desk setup, hostel/bedroom aesthetic), and end exactly with "${DESCRIPTION_DISCLOSURE}".`,
-    '"hook_text" must be a punchy uppercase cover headline of 2 to 4 words.',
-    '"cover_prompt" must describe a clean, aesthetic lifestyle background matching the product category, in vertical 2:3 format, with bold, legible white typography displaying the exact hook_text centered.',
+    '"ai_title" must be 50 to 75 characters, sound like a real Pinterest creator saving a great find, and focus on a visual transformation, thoughtful gift, or room upgrade. Do not keyword-stuff or use pipe separators.',
+    `"ai_description" must be under 500 characters, naturally include relevant SEO phrases such as Amazon India finds, hostel room decor, or desk setup, and end exactly with "${DESCRIPTION_DISCLOSURE}".`,
+    '"hook_text" must be a punchy, specific, curiosity-driven uppercase headline of 3 to 5 words.',
+    '"ai_title" and "hook_text" must not use these clichés or filler phrases: "Cozy Room Vibes", "Elevate Your Space", "Transform Your Space", "Budget Room Decor India", or "Must-Have".',
+    '"cover_prompt" must describe a crisp, realistic editorial interior photograph in vertical 2:3 aspect ratio, shot on a 50mm prime lens with natural directional window light or warm practical tungsten lighting. Include rich wood grain, linen, plaster, or matte ceramic textures and sharp focus on the styled product in a clean modern Indian bedroom, desk, or living corner. Leave clean negative space in the bottom third for a separate typography overlay. Explicitly forbid baked-in text, watermarks, heavy bokeh blur over the subject, neon tropes, and plastic AI-glow lighting.',
   ].join("\n");
 }
 
@@ -405,7 +495,8 @@ async function hostImage(image, row, requestApi, reserveMs = SHEET_UPDATE_RESERV
   const form = new FormData();
   form.set("key", process.env.IMGBB_API_KEY);
   form.set("image", image.bytes.toString("base64"));
-  form.set("name", `pin-${text(row.id) || "generated"}`);
+  const extension = image.mimeType === "image/svg+xml" ? ".svg" : "";
+  form.set("name", `pin-${text(row.id) || "generated"}${extension}`);
   const response = await requestApi(IMGBB_API, { method: "POST", body: form }, reserveMs);
   const data = await responseJson(response, "ImgBB");
   const imageUrl = data.data && data.data.url;
@@ -477,9 +568,13 @@ async function generateHostedImages(row, generatedCopy, requestApi) {
     const cover = await generateCloudflareCover(generatedCopy, requestApi);
     if (!cover.image) return { coverUrl: "", skippedReason: cover.skippedReason };
     try {
+      const composedCover = {
+        bytes: Buffer.from(createCoverOverlaySvg(cover.image, generatedCopy.hook_text), "utf8"),
+        mimeType: "image/svg+xml",
+      };
       return {
         coverUrl: await hostImage(
-          cover.image,
+          composedCover,
           { ...row, id: `${text(row.id) || "pin"}-cover` },
           requestApi,
           SHEET_UPDATE_RESERVE_MS
