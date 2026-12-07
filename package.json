@@ -2,9 +2,14 @@
   "name": "pin-queue",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "node dev/dev-server.mjs" },
-  "engines": { "node": ">=18" },
+  "scripts": {
+    "dev": "node dev/dev-server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
+    "opentype.js": "^2.0.0",
     "sharp": "^0.35.6"
   }
 }

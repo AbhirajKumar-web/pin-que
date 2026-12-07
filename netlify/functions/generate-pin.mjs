@@ -1,17 +1,20 @@
+import opentype from "opentype.js";
 import sharp from "sharp";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
 const NVIDIA_API = "https://integrate.api.nvidia.com/v1/chat/completions";
 const IMGBB_API = "https://api.imgbb.com/1/upload";
-const CLOUDFLARE_AI_API = "https://api.cloudflare.com/client/v4/accounts";
-const CLOUDFLARE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const REQUEST_TIMEOUT_MS = 12000;
 const LLM_TIMEOUT_MS = 6000;
 const FUNCTION_DEADLINE_MS = 25000;
 const FALLBACK_RESERVE_MS = 9000;
 const SHEET_UPDATE_RESERVE_MS = 4000;
 const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
+const COVER_FONT_PATH = resolve(process.cwd(), "netlify", "functions", "fonts", "Inter-Variable.ttf");
+const COVER_BACKGROUND = "#F5F1EB";
 const DESCRIPTION_DISCLOSURE = "#ad As an Amazon Associate I earn from qualifying purchases.";
 const DESCRIPTION_CTA = "Tap to check price on Amazon.";
 const ALLOWED_BOARDS = [
@@ -208,15 +211,6 @@ function normalizeTitle(value, product) {
   return title.slice(0, 75).trimEnd();
 }
 
-function escapeXml(value) {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
 function splitHookLines(hookText) {
   const words = text(hookText).split(/\s+/).filter(Boolean);
   if (words.length <= 1) return [words.join("")];
@@ -234,31 +228,77 @@ function splitHookLines(hookText) {
   return [firstLine.join(" "), words.slice(firstLine.length).join(" ")];
 }
 
-function createCoverOverlaySvg(hookText) {
+let coverFontPromise;
+
+async function getCoverFont() {
+  if (!coverFontPromise) {
+    coverFontPromise = (async () => {
+      const bytes = await readFile(COVER_FONT_PATH);
+      const arrayBuffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength
+      );
+      const font = opentype.parse(arrayBuffer);
+      if (font.variation) font.variation.set({ wght: 700, opsz: 32 });
+      return font;
+    })();
+  }
+  return coverFontPromise;
+}
+
+function measureOutlineText(font, value, fontSize, tracking = 0) {
+  let width = 0;
+  const characters = Array.from(value);
+  for (const [index, character] of characters.entries()) {
+    width += font.charToGlyph(character).advanceWidth * fontSize / font.unitsPerEm;
+    if (index < characters.length - 1) width += tracking;
+  }
+  return width;
+}
+
+function outlineText(font, value, fontSize, baseline, centerX, tracking = 0) {
+  const characters = Array.from(value);
+  const totalWidth = measureOutlineText(font, value, fontSize, tracking);
+  let x = centerX - totalWidth / 2;
+  const paths = [];
+  for (const [index, character] of characters.entries()) {
+    const glyph = font.charToGlyph(character);
+    if (!/\s/.test(character)) {
+      const path = glyph.getPath(x, baseline, fontSize).toPathData(2);
+      if (path) paths.push(`<path d="${path}" fill="#FFFFFF"/>`);
+    }
+    x += glyph.advanceWidth * fontSize / font.unitsPerEm;
+    if (index < characters.length - 1) x += tracking;
+  }
+  return paths.join("\n");
+}
+
+export async function createCoverOverlaySvg(hookText) {
   const width = 1024;
   const height = 1536;
-  const horizontalPadding = 104;
+  const horizontalPadding = 102;
   const safeTextWidth = width - horizontalPadding * 2;
-  const lines = splitHookLines(hookText);
-  const longestLine = Math.max(...lines.map((line) => line.length));
-  const fontSize = Math.max(64, Math.min(112, Math.floor(safeTextWidth / Math.max(1, longestLine * 0.68))));
-  const headlineY = lines.length === 1 ? [1350] : [1265, 1390];
-  const encodedLines = lines.map((line, index) => {
-    const estimatedWidth = line.length * fontSize * 0.78;
-    const fitAttributes = estimatedWidth > safeTextWidth
-      ? ` textLength="${safeTextWidth}" lengthAdjust="spacingAndGlyphs"`
-      : "";
-    return `<text x="512" y="${headlineY[index]}" text-anchor="middle" fill="#fff" font-family="Arial, Helvetica, sans-serif" font-size="${fontSize}" font-weight="800" letter-spacing="1.5" filter="url(#headline-shadow)"${fitAttributes}>${escapeXml(line)}</text>`;
+  const lines = splitHookLines(text(hookText).toUpperCase());
+  const font = await getCoverFont();
+  const kicker = "SWIPE TO SEE PRODUCT";
+  const kickerSize = Math.min(
+    20,
+    20 * safeTextWidth / Math.max(1, measureOutlineText(font, kicker, 20, 2.5))
+  );
+  const kickerPaths = outlineText(font, kicker, kickerSize, 1155, width / 2, 2.5);
+  const headlinePaths = lines.map((line, index) => {
+    const fontSize = Math.min(102, safeTextWidth / Math.max(1, measureOutlineText(font, line, 1)));
+    const baseline = lines.length === 1 ? 1375 : index === 0 ? 1280 : 1405;
+    return outlineText(font, line, fontSize, baseline, width / 2);
   }).join("\n");
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     "<defs>",
-    '<linearGradient id="bottom-scrim" x1="0" y1="1000" x2="0" y2="1536" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.72"/></linearGradient>',
-    '<filter id="headline-shadow" x="-10%" y="-15%" width="120%" height="130%"><feGaussianBlur in="SourceAlpha" stdDeviation="3"/><feOffset dy="3"/><feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>',
+    '<linearGradient id="bottom-scrim" x1="0" y1="998" x2="0" y2="1536" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.72"/></linearGradient>',
     "</defs>",
-    '<rect x="0" y="1000" width="1024" height="536" fill="url(#bottom-scrim)"/>',
-    '<text x="512" y="1150" text-anchor="middle" fill="#fff" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" letter-spacing="2.5">SWIPE TO SEE PRODUCT</text>',
-    encodedLines,
+    '<rect x="0" y="998" width="1024" height="538" fill="url(#bottom-scrim)"/>',
+    kickerPaths,
+    headlinePaths,
     "</svg>",
   ].join("\n");
 }
@@ -568,40 +608,93 @@ async function hostImage(image, row, requestApi, reserveMs = SHEET_UPDATE_RESERV
   return imageUrl;
 }
 
-async function generateCloudflareCover(generatedCopy, requestApi) {
-  const accountId = text(process.env.CLOUDFLARE_ACCOUNT_ID);
-  const apiToken = text(process.env.CLOUDFLARE_API_TOKEN);
-  if (String(process.env.ENABLE_CLOUDFLARE_COVER || "true").toLowerCase() !== "true") {
-    return { image: null, skippedReason: "Cloudflare cover generation is disabled" };
-  }
-  if (!accountId || !apiToken) {
-    return { image: null, skippedReason: "Cloudflare credentials are not configured" };
-  }
+function isAmazonProductImage(value) {
   try {
-    const response = await requestApi(
-      `${CLOUDFLARE_AI_API}/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_MODEL}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ prompt: generatedCopy.cover_prompt, steps: 4 }),
-      },
-      SHEET_UPDATE_RESERVE_MS
-    );
-    const data = await responseJson(response, "Cloudflare Workers AI");
-    const imageBase64 = data.result && data.result.image;
-    if (typeof imageBase64 !== "string" || !imageBase64.trim()) {
-      throw new Error("Cloudflare Workers AI returned no image data");
-    }
-    return {
-      image: { bytes: Buffer.from(imageBase64, "base64"), mimeType: "image/jpeg" },
-      skippedReason: null,
-    };
-  } catch (error) {
-    return { image: null, skippedReason: safeErrorMessage(error) };
+    const hostname = new URL(value).hostname.toLowerCase();
+    return hostname.endsWith("amazon.com") || hostname.endsWith("media-amazon.com");
+  } catch {
+    return false;
   }
+}
+
+async function hasUniformCornerBackground(imageBytes, metadata) {
+  if (!metadata.width || !metadata.height) return false;
+  const patchSize = Math.max(1, Math.min(20, Math.floor(Math.min(metadata.width, metadata.height) * 0.025)));
+  const regions = [
+    { left: 0, top: 0 },
+    { left: metadata.width - patchSize, top: 0 },
+    { left: 0, top: metadata.height - patchSize },
+    { left: metadata.width - patchSize, top: metadata.height - patchSize },
+  ];
+  const samples = await Promise.all(regions.map(async ({ left, top }) =>
+    sharp(imageBytes)
+      .extract({ left, top, width: patchSize, height: patchSize })
+      .resize(1, 1, { fit: "fill" })
+      .toColourspace("srgb")
+      .ensureAlpha()
+      .raw()
+      .toBuffer()
+  ));
+  const reference = samples[0];
+  return samples.every((sample) => {
+    const colorDistance = Math.sqrt(
+      (sample[0] - reference[0]) ** 2 +
+      (sample[1] - reference[1]) ** 2 +
+      (sample[2] - reference[2]) ** 2
+    );
+    return colorDistance <= 36 && sample[3] >= 220;
+  });
+}
+
+async function createEditorialProductBase(image) {
+  const metadata = await sharp(image.bytes).metadata();
+  if (!metadata.width || !metadata.height) {
+    throw new Error("Product image dimensions could not be read");
+  }
+  const aspectRatio = Math.min(metadata.width, metadata.height) /
+    Math.max(metadata.width, metadata.height);
+  const useNeutralCanvas = Boolean(metadata.hasAlpha) ||
+    (aspectRatio >= 0.78 && await hasUniformCornerBackground(image.bytes, metadata));
+
+  if (useNeutralCanvas) {
+    const productImage = await sharp(image.bytes)
+      .rotate()
+      .resize(800, 970, { fit: "inside" })
+      .png()
+      .toBuffer();
+    const productMetadata = await sharp(productImage).metadata();
+    const left = Math.round((1024 - productMetadata.width) / 2);
+    return sharp({
+      create: {
+        width: 1024,
+        height: 1536,
+        channels: 3,
+        background: COVER_BACKGROUND,
+      },
+    })
+      .composite([{ input: productImage, left, top: 140 }])
+      .sharpen({ sigma: 0.55 })
+      .jpeg({ quality: 90 })
+      .toBuffer();
+  }
+
+  return sharp(image.bytes)
+    .rotate()
+    .resize(1024, 1536, { fit: "cover", position: "attention" })
+    .modulate({ brightness: 1.02, saturation: 1.03 })
+    .linear(1.02, -3)
+    .sharpen({ sigma: 0.55 })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+}
+
+async function createEditorialProductCover(image, hookText) {
+  const baseImage = await createEditorialProductBase(image);
+  const overlay = await createCoverOverlaySvg(hookText);
+  return sharp(baseImage)
+    .composite([{ input: Buffer.from(overlay) }])
+    .jpeg({ quality: 90 })
+    .toBuffer();
 }
 
 async function uploadProductImage(sourceUrl, row, index, requestApi) {
@@ -628,20 +721,20 @@ async function generateHostedImages(row, generatedCopy, requestApi) {
   const sourceUrls = sourceImageUrls.length
     ? sourceImageUrls
     : existingImageUrls.slice(0, 4);
+  const coverSourceUrl = sourceImageUrls[0] ||
+    existingImageUrls.find(isAmazonProductImage) ||
+    existingImageUrls[0] ||
+    "";
   const coverPromise = (async () => {
-    const cover = await generateCloudflareCover(generatedCopy, requestApi);
-    if (!cover.image) return { coverUrl: "", skippedReason: cover.skippedReason };
+    if (!coverSourceUrl) {
+      return { coverUrl: "", skippedReason: "No valid source product image URL was available" };
+    }
     try {
       const composedCover = {
-        bytes: await sharp(cover.image.bytes)
-          .resize(1024, 1536, { fit: "cover", position: "centre" })
-          .composite([{
-            input: Buffer.from(createCoverOverlaySvg(generatedCopy.hook_text)),
-            top: 0,
-            left: 0,
-          }])
-          .jpeg({ quality: 90 })
-          .toBuffer(),
+        bytes: await createEditorialProductCover(
+          await fetchReferenceImage(coverSourceUrl, requestApi, SHEET_UPDATE_RESERVE_MS),
+          generatedCopy.hook_text
+        ),
         mimeType: "image/jpeg",
       };
       return {
@@ -654,7 +747,10 @@ async function generateHostedImages(row, generatedCopy, requestApi) {
         skippedReason: null,
       };
     } catch (error) {
-      return { coverUrl: "", skippedReason: `ImgBB cover upload failed: ${safeErrorMessage(error)}` };
+      return {
+        coverUrl: "",
+        skippedReason: `Real-product cover generation failed: ${safeErrorMessage(error)}`,
+      };
     }
   })();
   const sourcePromises = sourceUrls.map((url, index) =>
@@ -697,7 +793,7 @@ async function generateHostedImages(row, generatedCopy, requestApi) {
   return {
     image: images.join("\n"),
     image_provider: [
-      coverUrl ? "Cloudflare Workers AI + ImgBB cover" : "",
+      coverUrl ? "Amazon product image + Sharp + ImgBB cover" : "",
       hostedCount > Number(Boolean(coverUrl)) ? "Amazon product images via ImgBB" : "",
       productResults.some((result) => result.fallbackReason) ? "direct Amazon URL fallback" : "",
     ].filter(Boolean).join("; ") || "Amazon source images",
