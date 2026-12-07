@@ -3,5 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": { "dev": "node dev/dev-server.mjs" },
-  "engines": { "node": ">=18" }
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "sharp": "^0.35.6"
+  }
 }

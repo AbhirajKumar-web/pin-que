@@ -118,20 +118,40 @@ async function getAccessToken(startedAt) {
 async function findBoardId(token, boardValue, startedAt) {
   const wanted = String(boardValue).trim();
   if (/^\d+$/.test(wanted)) return wanted;
-  let bookmark;
-  for (let page = 0; page < 5; page++) {
-    const url = new URL(`${PINTEREST_BASE}/v5/boards`);
-    url.searchParams.set("page_size", "250");
-    if (bookmark) url.searchParams.set("bookmark", bookmark);
-    const data = await pinterest(url, token, startedAt);
-    const hit = (data.items || []).find(
-      (board) => String(board.name).trim().toLowerCase() === wanted.toLowerCase()
-    );
-    if (hit) return hit.id;
-    bookmark = data.bookmark;
-    if (!bookmark) break;
+  const lookup = async () => {
+    let bookmark;
+    for (let page = 0; page < 5; page++) {
+      const url = new URL(`${PINTEREST_BASE}/v5/boards`);
+      url.searchParams.set("page_size", "250");
+      if (bookmark) url.searchParams.set("bookmark", bookmark);
+      const data = await pinterest(url, token, startedAt);
+      const hit = (data.items || []).find(
+        (board) => String(board.name).trim().toLowerCase() === wanted.toLowerCase()
+      );
+      if (hit) return String(hit.id);
+      bookmark = data.bookmark;
+      if (!bookmark) break;
+    }
+    return null;
+  };
+
+  const existingId = await lookup();
+  if (existingId) return existingId;
+
+  try {
+    const created = await pinterest(`${PINTEREST_BASE}/v5/boards`, token, startedAt, {
+      method: "POST",
+      body: JSON.stringify({ name: wanted }),
+    });
+    if (!created.id) throw new Error(`Pinterest did not return an ID for board "${wanted}"`);
+    return String(created.id);
+  } catch (error) {
+    if (error.status === 409) {
+      const racedId = await lookup();
+      if (racedId) return racedId;
+    }
+    throw error;
   }
-  throw new Error(`Board "${wanted}" not found on this Pinterest account`);
 }
 
 function normalizeLink(link) {
@@ -269,7 +289,10 @@ export async function runPostPin() {
     let coverSkippedReason = null;
     const needsGeneration = !text(next.ai_title) ||
       !text(next.ai_description) ||
-      parsePinImageUrls(next.image).length === 0;
+      parsePinImageUrls(next.image).length === 0 ||
+      !text(next.board) ||
+      text(next.board).toLowerCase() === "home decor" ||
+      Boolean(text(next.angle));
     if (needsGeneration) {
       const generated = await generateMissingContent(
         next,
@@ -282,6 +305,7 @@ export async function runPostPin() {
       next.ai_title = generated.ai_title || next.ai_title;
       next.ai_description = generated.ai_description || next.ai_description;
       next.image = generated.image || next.image;
+      next.board = generated.board || next.board;
       copyProvider = generated.copy_provider || "unknown";
       hookText = generated.hook_text || null;
       coverGenerated = Boolean(generated.cover_generated);

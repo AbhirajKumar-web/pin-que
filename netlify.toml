@@ -2,6 +2,9 @@
   publish = "public"
   functions = "netlify/functions"
 
+[functions]
+  external_node_modules = ["sharp"]
+
 # Posts one eligible pin per run. Cron is in UTC.
 # Runs at 03:30, 08:30, and 15:30 UTC.
 [functions."post-pin"]
