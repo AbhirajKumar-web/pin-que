@@ -1,16 +1,12 @@
-// Scheduled function: generates missing content and posts one Pending or Approved row.
+// Scheduled function: generates missing content and posts one Pending or Approved row via Make.com.
 // Schedule: 30 3,8,15 * * * UTC (configured in netlify.toml).
-// Dry-run mode is enabled unless explicitly disabled.
+// Dry-run mode is enabled unless DRY_RUN=false in Netlify environment variables.
 
 import generatePin from "./generate-pin.mjs";
 import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 
 const DRY_RUN = String(process.env.DRY_RUN || "true").toLowerCase() !== "false";
 const REQUIRE_APPROVAL = String(process.env.REQUIRE_APPROVAL || "false").toLowerCase() === "true";
-const PINTEREST_BASE =
-  process.env.PINTEREST_ENV === "production"
-    ? "https://api.pinterest.com"
-    : "https://api-sandbox.pinterest.com";
 const TIMEOUT_MS = 10000;
 const STUCK_MINUTES = 20;
 const FUNCTION_DEADLINE_MS = 27000;
@@ -63,97 +59,6 @@ function parseSourceImages(value) {
     .slice(0, 4);
 }
 
-async function pinterest(url, token, startedAt, options = {}) {
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    signal: AbortSignal.timeout(remainingTimeoutMs(startedAt, 3000)),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(
-      redactSecrets(`Pinterest ${response.status}: ${data.message || "request failed"}`)
-    );
-    error.status = response.status;
-    throw error;
-  }
-  return data;
-}
-
-async function getAccessToken(startedAt) {
-  const {
-    PINTEREST_CLIENT_ID: id,
-    PINTEREST_CLIENT_SECRET: secret,
-    PINTEREST_REFRESH_TOKEN: refresh,
-    PINTEREST_ACCESS_TOKEN: access,
-  } = process.env;
-
-  if (id && secret && refresh) {
-    const response = await fetch(`${PINTEREST_BASE}/v5/oauth/token`, {
-      method: "POST",
-      headers: {
-        Authorization: "Basic " + Buffer.from(`${id}:${secret}`).toString("base64"),
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh }),
-      signal: AbortSignal.timeout(remainingTimeoutMs(startedAt, 8000)),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.access_token) {
-      throw new Error(
-        redactSecrets(`Pinterest token refresh failed (${response.status}): ${data.message || "no message"}`)
-      );
-    }
-    return data.access_token;
-  }
-  if (access) return access;
-  throw new Error(
-    "No Pinterest credentials set. Set PINTEREST_ACCESS_TOKEN, or PINTEREST_CLIENT_ID + PINTEREST_CLIENT_SECRET + PINTEREST_REFRESH_TOKEN."
-  );
-}
-
-async function findBoardId(token, boardValue, startedAt) {
-  const wanted = String(boardValue).trim();
-  if (/^\d+$/.test(wanted)) return wanted;
-  const lookup = async () => {
-    let bookmark;
-    for (let page = 0; page < 5; page++) {
-      const url = new URL(`${PINTEREST_BASE}/v5/boards`);
-      url.searchParams.set("page_size", "250");
-      if (bookmark) url.searchParams.set("bookmark", bookmark);
-      const data = await pinterest(url, token, startedAt);
-      const hit = (data.items || []).find(
-        (board) => String(board.name).trim().toLowerCase() === wanted.toLowerCase()
-      );
-      if (hit) return String(hit.id);
-      bookmark = data.bookmark;
-      if (!bookmark) break;
-    }
-    return null;
-  };
-
-  const existingId = await lookup();
-  if (existingId) return existingId;
-
-  try {
-    const created = await pinterest(`${PINTEREST_BASE}/v5/boards`, token, startedAt, {
-      method: "POST",
-      body: JSON.stringify({ name: wanted }),
-    });
-    if (!created.id) throw new Error(`Pinterest did not return an ID for board "${wanted}"`);
-    return String(created.id);
-  } catch (error) {
-    if (error.status === 409) {
-      const racedId = await lookup();
-      if (racedId) return racedId;
-    }
-    throw error;
-  }
-}
-
 function normalizeLink(link) {
   const trimmed = String(link).trim();
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
@@ -179,12 +84,15 @@ async function rescueStuckRows(rows, startedAt) {
     .slice(0, 3);
   for (const row of stuck) {
     log(`Row ${row.id} stuck on Processing, marking Failed`);
-    await updateRow({
-      id: row.id,
-      status: "Failed",
-      fail_reason: "Timed out while processing. Check Pinterest before retrying.",
-      updated_at: new Date().toISOString(),
-    }, { timeoutMs: remainingTimeoutMs(startedAt, 18000) });
+    await updateRow(
+      {
+        id: row.id,
+        status: "Failed",
+        fail_reason: "Timed out while processing. Check Pinterest before retrying.",
+        updated_at: new Date().toISOString(),
+      },
+      { timeoutMs: remainingTimeoutMs(startedAt, 18000) }
+    );
   }
 }
 
@@ -204,48 +112,59 @@ async function generateMissingContent(row, deadlineMs, persist) {
   return result;
 }
 
-function createPinPayload(row, imageUrls, boardId, sourceImages) {
-  const link = normalizeLink(row.affiliate_link);
-  const title = String(row.ai_title).slice(0, 100);
-  const description = String(row.ai_description).slice(0, 800);
-  const mediaSource = imageUrls.length > 1
-    ? {
-      source_type: "multiple_image_urls",
-      url: imageUrls,
-      items: imageUrls.map(() => ({ title, description, link })),
-    }
-    : { source_type: "image_url", url: imageUrls[0] };
+function createMakePayload(row, imageUrls, sourceImages) {
   return {
-    board_id: boardId,
-    title,
-    description,
-    link,
-    media_source: mediaSource,
+    id: String(row.id),
+    title: String(row.ai_title).slice(0, 100),
+    description: String(row.ai_description).slice(0, 800),
+    link: normalizeLink(row.affiliate_link),
+    image_url: imageUrls[0],
+    image_urls: imageUrls,
+    board: String(row.board).trim(),
     fallback_image_url: sourceImages[0] || imageUrls[0],
   };
 }
 
-function pinterestBody(payload) {
-  const { fallback_image_url: _fallbackImageUrl, ...body } = payload;
+function webhookBody(payload) {
+  const { fallback_image_url: _fallback, ...body } = payload;
   return body;
 }
 
-function singleImagePayload(payload) {
-  const body = pinterestBody(payload);
-  return {
-    ...body,
-    media_source: { source_type: "image_url", url: payload.fallback_image_url },
-  };
+async function postToMake(webhookUrl, body, startedAt) {
+  const response = await fetch(webhookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(remainingTimeoutMs(startedAt, 3000)),
+  });
+  const raw = await response.text().catch(() => "");
+  let parsed = {};
+  try {
+    parsed = raw ? JSON.parse(raw) : {};
+  } catch {
+    parsed = { message: raw };
+  }
+  if (!response.ok) {
+    const error = new Error(
+      redactSecrets(`Make webhook ${response.status}: ${parsed.message || raw || "request failed"}`)
+    );
+    error.status = response.status;
+    throw error;
+  }
+  return parsed;
 }
 
 async function markFailed(row, reason, startedAt) {
   const cleanReason = redactSecrets(reason).replace(/\s+/g, " ").slice(0, 300);
-  await updateRow({
-    id: row.id,
-    status: "Failed",
-    fail_reason: cleanReason,
-    updated_at: new Date().toISOString(),
-  }, { timeoutMs: remainingTimeoutMs(startedAt, 500) });
+  await updateRow(
+    {
+      id: row.id,
+      status: "Failed",
+      fail_reason: cleanReason,
+      updated_at: new Date().toISOString(),
+    },
+    { timeoutMs: remainingTimeoutMs(startedAt, 500) }
+  );
   return cleanReason;
 }
 
@@ -262,9 +181,10 @@ export async function runPostPin() {
         ? currentStatus === "approved"
         : currentStatus === "pending" || currentStatus === "approved";
     });
-    const next = DRY_RUN && !REQUIRE_APPROVAL
-      ? eligible.find((row) => status(row) === "pending") || eligible[0]
-      : eligible[0];
+    const next =
+      DRY_RUN && !REQUIRE_APPROVAL
+        ? eligible.find((row) => status(row) === "pending") || eligible[0]
+        : eligible[0];
     if (!next) {
       log("No eligible rows. Nothing to post.");
       return new Response("Nothing to post");
@@ -273,12 +193,15 @@ export async function runPostPin() {
 
     // Dry runs leave row status unchanged; live runs claim the row before AI work.
     if (!DRY_RUN) {
-      await updateRow({
-        id: next.id,
-        status: "Processing",
-        fail_reason: "",
-        updated_at: new Date().toISOString(),
-      }, { timeoutMs: remainingTimeoutMs(startedAt, 18000) });
+      await updateRow(
+        {
+          id: next.id,
+          status: "Processing",
+          fail_reason: "",
+          updated_at: new Date().toISOString(),
+        },
+        { timeoutMs: remainingTimeoutMs(startedAt, 18000) }
+      );
       next.status = "Processing";
     }
 
@@ -287,7 +210,8 @@ export async function runPostPin() {
     let coverGenerated = false;
     let coverUrl = null;
     let coverSkippedReason = null;
-    const needsGeneration = !text(next.ai_title) ||
+    const needsGeneration =
+      !text(next.ai_title) ||
       !text(next.ai_description) ||
       parsePinImageUrls(next.image).length === 0 ||
       !text(next.board) ||
@@ -321,68 +245,86 @@ export async function runPostPin() {
     }
 
     const sourceImages = parseSourceImages(next.source_image);
-    const pinterestToken = DRY_RUN ? "" : await getAccessToken(startedAt);
-    const boardId = DRY_RUN ? String(next.board) : await findBoardId(pinterestToken, next.board, startedAt);
-    const payload = createPinPayload(next, imageUrls, boardId, sourceImages);
-    const body = pinterestBody(payload);
+    const payload = createMakePayload(next, imageUrls, sourceImages);
+    const body = webhookBody(payload);
 
     if (DRY_RUN) {
-      log("DRY RUN. Would post:\n" + JSON.stringify({
-        id: next.id,
-        copy_provider: copyProvider,
-        hook_text: hookText,
-        cover_generated: coverGenerated,
-        cover_url: coverUrl,
-        cover_skipped_reason: coverSkippedReason,
-        image_urls: imageUrls,
-        pinterest_payload: body,
-        execution_ms: Date.now() - startedAt,
-      }, null, 2));
+      log(
+        "DRY RUN. Would send to Make:\n" +
+          JSON.stringify(
+            {
+              id: next.id,
+              copy_provider: copyProvider,
+              hook_text: hookText,
+              cover_generated: coverGenerated,
+              cover_url: coverUrl,
+              cover_skipped_reason: coverSkippedReason,
+              image_urls: imageUrls,
+              make_payload: body,
+              execution_ms: Date.now() - startedAt,
+            },
+            null,
+            2
+          )
+      );
       return new Response(`Dry run: would post row ${next.id}`);
     }
 
-    let pin;
-    try {
-      pin = await pinterest(`${PINTEREST_BASE}/v5/pins`, pinterestToken, startedAt, {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-    } catch (error) {
-      if (body.media_source.source_type !== "multiple_image_urls" || error.status !== 400) {
-        throw error;
-      }
-      const fallbackBody = singleImagePayload(payload);
-      log(`Carousel rejected for row ${next.id}; retrying with the first Amazon product image`);
-      pin = await pinterest(`${PINTEREST_BASE}/v5/pins`, pinterestToken, startedAt, {
-        method: "POST",
-        body: JSON.stringify(fallbackBody),
-      });
+    const webhookUrl = text(process.env.MAKE_WEBHOOK_URL);
+    if (!webhookUrl) {
+      throw new Error("MAKE_WEBHOOK_URL is not set in Netlify environment variables.");
     }
 
-    await updateRow({
-      id: next.id,
-      status: "Posted",
-      fail_reason: "",
-      ai_title: next.ai_title,
-      ai_description: next.ai_description,
-      image: next.image,
-      updated_at: new Date().toISOString(),
-    }, { timeoutMs: remainingTimeoutMs(startedAt, 500) });
-    log(`Posted row ${next.id} as pin ${pin.id}`);
-    return new Response(`Posted row ${next.id} as pin ${pin.id}`);
+    let result;
+    try {
+      result = await postToMake(webhookUrl, body, startedAt);
+    } catch (error) {
+      if (!payload.fallback_image_url || payload.fallback_image_url === body.image_url) {
+        throw error;
+      }
+      log(`Primary image failed for row ${next.id}; retrying Make webhook with fallback source image`);
+      result = await postToMake(
+        webhookUrl,
+        { ...body, image_url: payload.fallback_image_url },
+        startedAt
+      );
+    }
+
+    await updateRow(
+      {
+        id: next.id,
+        status: "Posted",
+        fail_reason: "",
+        ai_title: next.ai_title,
+        ai_description: next.ai_description,
+        image: next.image,
+        board: next.board,
+        updated_at: new Date().toISOString(),
+      },
+      { timeoutMs: remainingTimeoutMs(startedAt, 500) }
+    );
+    const pinRef = result.pin_id || result.id || "sent-to-make";
+    log(`Posted row ${next.id} via Make (${pinRef})`);
+    return new Response(`Posted row ${next.id} via Make (${pinRef})`);
   } catch (error) {
-    const reason = redactSecrets(error && (error.message || error) || "Posting failed")
+    const reason = redactSecrets((error && (error.message || error)) || "Posting failed")
       .replace(/\s+/g, " ")
       .slice(0, 300);
     if (claimedRow && !DRY_RUN) {
       try {
         await markFailed(claimedRow, reason, startedAt);
       } catch (sheetError) {
-        log(`Could not mark row ${claimedRow.id} Failed: ${redactSecrets(sheetError.message || sheetError)}`);
+        log(
+          `Could not mark row ${claimedRow.id} Failed: ${redactSecrets(
+            sheetError.message || sheetError
+          )}`
+        );
       }
     }
     log(claimedRow ? `Row ${claimedRow.id} failed: ${reason}` : `Run failed: ${reason}`);
-    return new Response(`Row ${claimedRow ? claimedRow.id + " " : ""}failed: ${reason}`, { status: 500 });
+    return new Response(`Row ${claimedRow ? claimedRow.id + " " : ""}failed: ${reason}`, {
+      status: 500,
+    });
   }
 }
 
