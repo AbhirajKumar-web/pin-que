@@ -697,12 +697,42 @@ async function createEditorialProductCover(image, hookText) {
     .toBuffer();
 }
 
+async function createCarouselProductSlide(image) {
+  const sourceBuffer = Buffer.isBuffer(image?.bytes) ? image.bytes : Buffer.from(image.bytes);
+  const resized = await sharp(sourceBuffer)
+    .rotate()
+    .resize(920, 1380, { fit: "inside", withoutEnlargement: false })
+    .toBuffer();
+
+  return sharp({
+    create: {
+      width: 1024,
+      height: 1536,
+      channels: 4,
+      background: COVER_BACKGROUND,
+    },
+  })
+    .composite([{ input: resized, gravity: "center" }])
+    .sharpen({ sigma: 0.45 })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+}
+
 async function uploadProductImage(sourceUrl, row, index, requestApi) {
   try {
-    const image = await fetchReferenceImage(sourceUrl, requestApi, SHEET_UPDATE_RESERVE_MS);
+    const rawImage = await fetchReferenceImage(sourceUrl, requestApi, SHEET_UPDATE_RESERVE_MS);
+    const normalizedImage = {
+      bytes: await createCarouselProductSlide(rawImage),
+      mimeType: "image/jpeg",
+    };
     return {
-      url: await hostImage(image, { ...row, id: `${text(row.id) || "pin"}-product-${index + 1}` }, requestApi, SHEET_UPDATE_RESERVE_MS),
-      provider: "Amazon image via ImgBB",
+      url: await hostImage(
+        normalizedImage,
+        { ...row, id: `${text(row.id) || "pin"}-product-${index + 1}` },
+        requestApi,
+        SHEET_UPDATE_RESERVE_MS
+      ),
+      provider: "Amazon image via ImgBB (1024x1536)",
       fallbackReason: null,
     };
   } catch (error) {
