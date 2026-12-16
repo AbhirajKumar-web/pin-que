@@ -8,19 +8,25 @@ import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 const DRY_RUN = String(process.env.DRY_RUN || "true").toLowerCase() !== "false";
 const REQUIRE_APPROVAL = String(process.env.REQUIRE_APPROVAL || "false").toLowerCase() === "true";
 const TIMEOUT_MS = 10000;
+const BACKGROUND_TIMEOUT_MS = 25000;
 const STUCK_MINUTES = 20;
 const FUNCTION_DEADLINE_MS = 27000;
+const BACKGROUND_FUNCTION_DEADLINE_MS = 180000;
 
 const log = (...args) => console.log("[post-pin]", ...args);
 const status = (row) => String(row.status || "").trim().toLowerCase();
 const text = (value) => String(value == null ? "" : value).trim();
-const remainingBudgetMs = (startedAt, reserveMs = 0) => {
-  const remaining = FUNCTION_DEADLINE_MS - (Date.now() - startedAt) - reserveMs;
+const remainingBudgetMs = (startedAt, reserveMs = 0, background = false) => {
+  const deadline = background ? BACKGROUND_FUNCTION_DEADLINE_MS : FUNCTION_DEADLINE_MS;
+  const remaining = deadline - (Date.now() - startedAt) - reserveMs;
   if (remaining <= 0) throw new Error("Posting timed out before the next request could start");
   return remaining;
 };
-const remainingTimeoutMs = (startedAt, reserveMs = 0) =>
-  Math.min(TIMEOUT_MS, remainingBudgetMs(startedAt, reserveMs));
+const remainingTimeoutMs = (startedAt, reserveMs = 0, background = false) =>
+  Math.min(
+    background ? BACKGROUND_TIMEOUT_MS : TIMEOUT_MS,
+    remainingBudgetMs(startedAt, reserveMs, background)
+  );
 
 function parsePinImageUrls(value) {
   const seen = new Set();
@@ -73,7 +79,7 @@ function validate(row, imageUrls) {
   return null;
 }
 
-async function rescueStuckRows(rows, startedAt) {
+async function rescueStuckRows(rows, startedAt, background) {
   const cutoff = Date.now() - STUCK_MINUTES * 60 * 1000;
   const stuck = rows
     .filter((row) => status(row) === "processing")
@@ -91,12 +97,12 @@ async function rescueStuckRows(rows, startedAt) {
         fail_reason: "Timed out while processing. Check Pinterest before retrying.",
         updated_at: new Date().toISOString(),
       },
-      { timeoutMs: remainingTimeoutMs(startedAt, 18000) }
+      { timeoutMs: remainingTimeoutMs(startedAt, 18000, background) }
     );
   }
 }
 
-async function generateMissingContent(row, deadlineMs, persist) {
+async function generateMissingContent(row, deadlineMs, persist, background) {
   const token = process.env.ADMIN_PASSWORD;
   if (!token) throw new Error("ADMIN_PASSWORD is required for automatic content generation");
   const request = new Request("http://localhost/.netlify/functions/generate-pin", {
@@ -104,7 +110,12 @@ async function generateMissingContent(row, deadlineMs, persist) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, id: row.id }),
   });
-  const response = await generatePin(request, { deadlineMs, persist });
+  const response = await generatePin(request, {
+    deadlineMs,
+    persist,
+    background,
+    skipFallbackReserve: true,
+  });
   const result = await response.json().catch(() => ({}));
   if (!response.ok || result.error) {
     throw new Error(result.error || `Automatic content generation failed (${response.status})`);
@@ -130,12 +141,12 @@ function webhookBody(payload) {
   return body;
 }
 
-async function postToMake(webhookUrl, body, startedAt) {
+async function postToMake(webhookUrl, body, startedAt, background) {
   const response = await fetch(webhookUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(remainingTimeoutMs(startedAt, 3000)),
+    signal: AbortSignal.timeout(remainingTimeoutMs(startedAt, 3000, background)),
   });
   const raw = await response.text().catch(() => "");
   let parsed = {};
@@ -154,7 +165,7 @@ async function postToMake(webhookUrl, body, startedAt) {
   return parsed;
 }
 
-async function markFailed(row, reason, startedAt) {
+async function markFailed(row, reason, startedAt, background) {
   const cleanReason = redactSecrets(reason).replace(/\s+/g, " ").slice(0, 300);
   await updateRow(
     {
@@ -163,17 +174,17 @@ async function markFailed(row, reason, startedAt) {
       fail_reason: cleanReason,
       updated_at: new Date().toISOString(),
     },
-    { timeoutMs: remainingTimeoutMs(startedAt, 500) }
+    { timeoutMs: remainingTimeoutMs(startedAt, 500, background) }
   );
   return cleanReason;
 }
 
-export async function runPostPin() {
+export async function runPostPin({ background = false } = {}) {
   const startedAt = Date.now();
   let claimedRow = null;
   try {
-    const rows = await getRows({ timeoutMs: remainingTimeoutMs(startedAt, 20000) });
-    if (!DRY_RUN) await rescueStuckRows(rows, startedAt);
+    const rows = await getRows({ timeoutMs: remainingTimeoutMs(startedAt, 20000, background) });
+    if (!DRY_RUN) await rescueStuckRows(rows, startedAt, background);
 
     const eligible = rows.filter((row) => {
       const currentStatus = status(row);
@@ -200,7 +211,7 @@ export async function runPostPin() {
           fail_reason: "",
           updated_at: new Date().toISOString(),
         },
-        { timeoutMs: remainingTimeoutMs(startedAt, 18000) }
+        { timeoutMs: remainingTimeoutMs(startedAt, 18000, background) }
       );
       next.status = "Processing";
     }
@@ -221,10 +232,11 @@ export async function runPostPin() {
       const generated = await generateMissingContent(
         next,
         Math.min(
-          DRY_RUN ? 25000 : 20000,
-          remainingBudgetMs(startedAt, DRY_RUN ? 1000 : 8000)
+          background ? 120000 : DRY_RUN ? 26000 : 23000,
+          remainingBudgetMs(startedAt, 4000, background)
         ),
-        !DRY_RUN
+        !DRY_RUN,
+        background
       );
       next.ai_title = generated.ai_title || next.ai_title;
       next.ai_description = generated.ai_description || next.ai_description;
@@ -240,7 +252,7 @@ export async function runPostPin() {
     const imageUrls = parsePinImageUrls(next.image);
     const problem = validate(next, imageUrls);
     if (problem) {
-      if (!DRY_RUN) await markFailed(next, problem, startedAt);
+      if (!DRY_RUN) await markFailed(next, problem, startedAt, background);
       return new Response(`Row ${next.id} failed validation: ${problem}`, { status: 400 });
     }
 
@@ -277,7 +289,7 @@ export async function runPostPin() {
 
     let result;
     try {
-      result = await postToMake(webhookUrl, body, startedAt);
+      result = await postToMake(webhookUrl, body, startedAt, background);
     } catch (error) {
       if (!payload.fallback_image_url || payload.fallback_image_url === body.image_url) {
         throw error;
@@ -286,7 +298,8 @@ export async function runPostPin() {
       result = await postToMake(
         webhookUrl,
         { ...body, image_url: payload.fallback_image_url },
-        startedAt
+        startedAt,
+        background
       );
     }
 
@@ -301,7 +314,7 @@ export async function runPostPin() {
         board: next.board,
         updated_at: new Date().toISOString(),
       },
-      { timeoutMs: remainingTimeoutMs(startedAt, 500) }
+      { timeoutMs: remainingTimeoutMs(startedAt, 500, background) }
     );
     const pinRef = result.pin_id || result.id || "sent-to-make";
     log(`Posted row ${next.id} via Make (${pinRef})`);
@@ -312,7 +325,7 @@ export async function runPostPin() {
       .slice(0, 300);
     if (claimedRow && !DRY_RUN) {
       try {
-        await markFailed(claimedRow, reason, startedAt);
+        await markFailed(claimedRow, reason, startedAt, background);
       } catch (sheetError) {
         log(
           `Could not mark row ${claimedRow.id} Failed: ${redactSecrets(

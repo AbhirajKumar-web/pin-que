@@ -7,10 +7,11 @@ import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
 const NVIDIA_API = "https://integrate.api.nvidia.com/v1/chat/completions";
 const IMGBB_API = "https://api.imgbb.com/1/upload";
-const REQUEST_TIMEOUT_MS = 12000;
-const LLM_TIMEOUT_MS = 6000;
-const FUNCTION_DEADLINE_MS = 25000;
-const FALLBACK_RESERVE_MS = 9000;
+const REQUEST_TIMEOUT_MS = 15000;
+const LLM_TIMEOUT_MS = 12000;
+const FUNCTION_DEADLINE_MS = 26000;
+const BACKGROUND_FUNCTION_DEADLINE_MS = 120000;
+const FALLBACK_RESERVE_MS = 5000;
 const SHEET_UPDATE_RESERVE_MS = 4000;
 const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
 const COVER_FONT_PATH = resolve(process.cwd(), "netlify", "functions", "fonts", "Inter-Variable.ttf");
@@ -485,7 +486,11 @@ async function generateWithGemini(row, requestApi, key) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: copyPrompt(row) }] }],
-        generationConfig: { responseMimeType: "application/json" },
+        generationConfig: {
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingBudget: 0 },
+          maxOutputTokens: 512,
+        },
       }),
     }
   );
@@ -852,33 +857,50 @@ async function parseRequestBody(req) {
 
 export default async (req, options = {}) => {
   const startedAt = Date.now();
+  const background = options.background === true;
+  const maxDeadlineMs = background
+    ? BACKGROUND_FUNCTION_DEADLINE_MS
+    : FUNCTION_DEADLINE_MS;
   const requestedDeadline = Number(options.deadlineMs);
   const deadlineMs = Number.isFinite(requestedDeadline) && requestedDeadline > 0
-    ? Math.min(FUNCTION_DEADLINE_MS, requestedDeadline)
-    : FUNCTION_DEADLINE_MS;
+    ? Math.min(maxDeadlineMs, requestedDeadline)
+    : maxDeadlineMs;
   try {
     if (req && req.method && req.method !== "POST") {
       return json({ error: "Method not allowed" }, 405);
     }
     const parsedRequest = await parseRequestBody(req);
     const body = parsedRequest.body;
-    if (parsedRequest.provided && !process.env.ADMIN_PASSWORD) {
+    const scheduledInvocation = Boolean(
+      parsedRequest.provided &&
+      body &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      body.next_run &&
+      body.id == null
+    );
+    if (parsedRequest.provided && !scheduledInvocation && !process.env.ADMIN_PASSWORD) {
       return json({ error: "ADMIN_PASSWORD is not set" }, 500);
     }
     if (
       parsedRequest.provided &&
+      !scheduledInvocation &&
       (!body || typeof body !== "object" || Array.isArray(body) || body.token !== process.env.ADMIN_PASSWORD)
     ) {
       return json({ error: "Unauthorized" }, 401);
     }
 
     const rows = await getRows({ timeoutMs: remainingTimeoutMs(startedAt, deadlineMs) });
+    const requireApproval = String(process.env.REQUIRE_APPROVAL || "false").toLowerCase() === "true";
     const row = body && body.id != null
       ? rows.find((item) => String(item.id) === String(body.id))
-      : rows.find((item) => status(item) === "pending" && missingContent(item));
+      : rows.find((item) => status(item) === "approved" && missingContent(item)) ||
+        (!requireApproval
+          ? rows.find((item) => status(item) === "pending" && missingContent(item))
+          : null);
     if (!row) {
       if (body && body.id != null) return json({ error: `Row not found: ${body.id}` }, 404);
-      return json({ ok: true, skipped: true, message: "No Pending row needs AI copy or an image" });
+      return json({ ok: true, skipped: true, message: "No eligible row needs AI copy or an image" });
     }
 
     const hasAngle = Boolean(text(row.angle));
@@ -956,8 +978,13 @@ export default async (req, options = {}) => {
     const needsModel = hasCopyProvider && !mockCopy && (
       needsCopy || needsBoard || ((needsImage || needsCover) && !mockImage)
     );
-    const requestCopyApi = (url, options) =>
-      requestApi(url, options, FALLBACK_RESERVE_MS, LLM_TIMEOUT_MS);
+    const requestCopyApi = (url, requestOptions) =>
+      requestApi(
+        url,
+        requestOptions,
+        options.skipFallbackReserve === true ? 0 : FALLBACK_RESERVE_MS,
+        LLM_TIMEOUT_MS
+      );
     const generatedCopy = needsModel
       ? await generateCopyAndPrompt(row, requestCopyApi)
       : {

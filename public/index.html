@@ -922,7 +922,7 @@
         state.loading = false;
         state.loadError = "";
         renderAll(silent);
-        return;
+        return state.rows;
       }
 
       try {
@@ -942,14 +942,16 @@
         state.loading = false;
         state.loadError = "";
         renderAll(silent);
+        return state.rows;
       } catch (err) {
         state.loading = false;
         if (!silent) {
           state.loadError = err && err.message ? err.message : "Network error";
           renderQueue();
-        } else {
+        } else if (!(opts && opts.quiet)) {
           toast("Auto-refresh failed: " + (err && err.message ? err.message : "Network error"), "error");
         }
+        return null;
       }
     }
 
@@ -1477,6 +1479,47 @@
       output.textContent = "Next Scheduled Run " + timeLabel + " IST · in " + countdown;
     }
 
+    function delay(ms) {
+      return new Promise(function (resolve) { setTimeout(resolve, ms); });
+    }
+
+    async function pollAutopilotCompletion(initialRows) {
+      const initialStatuses = new Map((initialRows || []).map(function (row) {
+        return [String(row.id), String(row.status || "").toLowerCase()];
+      }));
+      let processingId = null;
+      const pollIntervalMs = 3000;
+      const maxPolls = 20;
+
+      for (let poll = 0; poll < maxPolls; poll++) {
+        await delay(pollIntervalMs);
+        const rows = await loadRows({ silent: true, quiet: true });
+        if (!Array.isArray(rows)) continue;
+
+        if (!processingId) {
+          const processingRow = rows.find(function (row) {
+            return String(row.status || "").toLowerCase() === "processing" &&
+              initialStatuses.get(String(row.id)) !== "processing";
+          });
+          if (processingRow) processingId = String(processingRow.id);
+        }
+
+        if (processingId) {
+          const activeRow = rows.find(function (row) { return String(row.id) === processingId; });
+          const activeStatus = String(activeRow && activeRow.status || "").toLowerCase();
+          if (activeStatus === "posted" || activeStatus === "failed") return activeRow;
+        } else {
+          const completedRow = rows.find(function (row) {
+            const currentStatus = String(row.status || "").toLowerCase();
+            return (currentStatus === "posted" || currentStatus === "failed") &&
+              initialStatuses.get(String(row.id)) !== currentStatus;
+          });
+          if (completedRow) return completedRow;
+        }
+      }
+      return null;
+    }
+
     async function runAutopilotNow(button) {
       if (state.automationRunning) return;
       const message = document.getElementById("autopilot-run-message");
@@ -1499,6 +1542,7 @@
       }, 2500);
 
       try {
+        const initialRows = state.rows.slice();
         const response = await fetchWithPasswordRetry(function () {
           return fetch("/.netlify/functions/automation-run", {
             method: "POST",
@@ -1506,6 +1550,24 @@
             body: JSON.stringify({ token: CONFIG.TOKEN })
           });
         });
+        if (response.status === 202) {
+          clearInterval(progressTimer);
+          message.textContent = "Autopilot started in background...";
+          const completedRow = await pollAutopilotCompletion(initialRows);
+          await loadRows({ silent: false });
+          renderLog();
+          if (completedRow) {
+            const finalStatus = String(completedRow.status || "").toLowerCase();
+            const result = "Row " + completedRow.id + " " + finalStatus + ".";
+            logEvent("automation", result);
+            message.textContent = result;
+            toast(result, finalStatus === "posted" ? "success" : "error");
+          } else {
+            message.textContent = "Autopilot is still running in the background. Refresh the Queue to check its status.";
+            toast("Autopilot continues in the background; no completion status was reported within 60 seconds.", "warning");
+          }
+          return;
+        }
         const result = await response.text();
         if (!response.ok) throw new Error(result || "HTTP " + response.status);
         logEvent("automation", result);

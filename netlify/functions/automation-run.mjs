@@ -1,5 +1,3 @@
-import { runPostPin } from "./post-pin.mjs";
-
 export default async (req) => {
   if (req.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });
@@ -18,5 +16,22 @@ export default async (req) => {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  return runPostPin();
+  let response;
+  try {
+    response = await fetch(new URL("/.netlify/functions/automation-run-background", req.url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: password }),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (error) {
+    console.error("[automation-run] Could not start background worker:", error.message || error);
+    return new Response("Could not start background automation", { status: 502 });
+  }
+
+  if (response.status === 202) return new Response(null, { status: 202 });
+  const detail = await response.text().catch(() => "");
+  return new Response(detail || "Background automation returned an unexpected response", {
+    status: response.status >= 400 ? response.status : 502,
+  });
 };
