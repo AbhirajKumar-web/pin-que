@@ -11,10 +11,6 @@
 [functions."post-pin"]
   schedule = "30 3,8,15 * * *"
 
-# Generate missing AI copy and pin images 30 minutes before posting.
-[functions."generate-pin"]
-  schedule = "0 3,8,15 * * *"
-
 [[headers]]
   for = "/*"
   [headers.values]

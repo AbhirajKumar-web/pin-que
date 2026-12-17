@@ -54,6 +54,28 @@ function safeErrorMessage(error) {
   return redactSecrets(error && (error.message || error) || "Provider request failed");
 }
 
+function serviceNameForUrl(value) {
+  let hostname;
+  try {
+    hostname = new URL(value).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (hostname === "generativelanguage.googleapis.com") return "Gemini";
+  if (hostname === "openrouter.ai") return "OpenRouter";
+  if (hostname === "integrate.api.nvidia.com") return "NVIDIA NIM";
+  if (hostname === "api.imgbb.com") return "ImgBB";
+  if (hostname.endsWith("amazon.com") || hostname.endsWith("media-amazon.com")) return "Amazon image";
+  return null;
+}
+
+function serviceNameForError(error, message) {
+  if (error && error.service) return error.service;
+  if (/sheet api/i.test(message)) return "Google Sheets";
+  const serviceMatch = message.match(/\b(Gemini|OpenRouter|NVIDIA NIM|ImgBB|Cloudinary|Amazon image)\b/i);
+  return serviceMatch ? serviceMatch[1] : null;
+}
+
 async function tryKeys(keys, provider, requestWithKey) {
   if (!keys.length) throw new Error(`${provider} API key is not configured`);
   const start = Math.floor(Math.random() * keys.length);
@@ -425,9 +447,18 @@ async function responseJson(response, provider) {
         .join("; ")
       : "";
     const detail = text(data && (data.error && (data.error.message || data.error) || data.message)) || listedErrors;
-    throw new Error(`${provider} request failed (${response.status})${detail ? `: ${detail}` : ""}`);
+    const error = new Error(
+      `${provider} request failed (${response.status})${detail ? `: ${detail}` : ""}`
+    );
+    error.service = provider;
+    error.status = response.status;
+    throw error;
   }
-  if (!data) throw new Error(`${provider} returned invalid JSON`);
+  if (!data) {
+    const error = new Error(`${provider} returned invalid JSON`);
+    error.service = provider;
+    throw error;
+  }
   return data;
 }
 
@@ -963,15 +994,29 @@ export default async (req, options = {}) => {
           if (controller.signal.aborted) {
             throw new Error(`LLM request timed out after ${timeoutMs} ms`);
           }
-          throw error;
+          const service = serviceNameForUrl(url);
+          const wrappedError = new Error(
+            `${service || "Upstream service"} request failed: ${safeErrorMessage(error)}`
+          );
+          if (service) wrappedError.service = service;
+          throw wrappedError;
         } finally {
           clearTimeout(timeout);
         }
       }
-      return fetch(url, {
-        ...options,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      try {
+        return await fetch(url, {
+          ...options,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (error) {
+        const service = serviceNameForUrl(url);
+        const wrappedError = new Error(
+          `${service || "Upstream service"} request failed: ${safeErrorMessage(error)}`
+        );
+        if (service) wrappedError.service = service;
+        throw wrappedError;
+      }
     };
 
     const hasCopyProvider = Boolean(nvidiaKeys.length || openRouterKeys.length || geminiKeys.length);
@@ -1067,12 +1112,18 @@ export default async (req, options = {}) => {
     });
   } catch (error) {
     const message = safeErrorMessage(error);
+    const service = serviceNameForError(error, message);
     console.error("[generate-pin]", message);
     const statusCode = message === "Invalid JSON request body"
       ? 400
       : /timeout|timed out|aborted/i.test(message)
         ? 504
         : 500;
-    return json({ error: message }, statusCode);
+    return json({
+      error: service && !message.toLowerCase().includes(service.toLowerCase())
+        ? `${service}: ${message}`
+        : message,
+      ...(service ? { service } : {}),
+    }, statusCode);
   }
 };
