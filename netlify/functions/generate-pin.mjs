@@ -7,10 +7,9 @@ import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
 const NVIDIA_API = "https://integrate.api.nvidia.com/v1/chat/completions";
 const IMGBB_API = "https://api.imgbb.com/1/upload";
-const REQUEST_TIMEOUT_MS = 8000;
-const LLM_TIMEOUT_MS = 7000;
-const FUNCTION_DEADLINE_MS = 9500;
-const BACKGROUND_FUNCTION_DEADLINE_MS = 120000;
+const REQUEST_TIMEOUT_MS = 10000;
+const LLM_TIMEOUT_MS = 8000;
+const FUNCTION_DEADLINE_MS = 25000;
 const FALLBACK_RESERVE_MS = 1500;
 const SHEET_UPDATE_RESERVE_MS = 1500;
 const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -52,6 +51,17 @@ function parseKeys(val) {
 
 function safeErrorMessage(error) {
   return redactSecrets(error && (error.message || error) || "Provider request failed");
+}
+
+function addTimeoutStep(step, error) {
+  const message = safeErrorMessage(error);
+  if (!/timeout|timed out|aborted|deadline elapsed|\b504\b/i.test(message) || message.startsWith(`${step}:`)) {
+    return error;
+  }
+  const wrapped = new Error(`${step}: ${message}`);
+  if (error && error.service) wrapped.service = error.service;
+  if (error && error.status) wrapped.status = error.status;
+  return wrapped;
 }
 
 function serviceNameForUrl(value) {
@@ -166,9 +176,9 @@ function selectBoard(value, row) {
   return ALLOWED_BOARDS.find((board) => board.toLowerCase() === requestedBoard) || fallbackBoard(row);
 }
 
-function remainingTimeoutMs(startedAt, deadlineMs = FUNCTION_DEADLINE_MS) {
+function remainingTimeoutMs(startedAt, deadlineMs = FUNCTION_DEADLINE_MS, step = "generation") {
   const remaining = deadlineMs - (Date.now() - startedAt);
-  if (remaining <= 0) throw new Error("Generation timed out before the request could start");
+  if (remaining <= 0) throw new Error(`${step}: generation deadline elapsed before the request could start`);
   return remaining;
 }
 
@@ -545,7 +555,7 @@ async function generateCopyAndPrompt(row, requestApi) {
       );
       return { ...copy, provider: "Gemini" };
     } catch (error) {
-      failures.push(`Gemini: ${safeErrorMessage(error)}`);
+      failures.push(`Gemini: ${safeErrorMessage(addTimeoutStep("llm_copy", error))}`);
     }
   }
   const openRouterKeys = parseKeys(process.env.OPENROUTER_API_KEY);
@@ -558,7 +568,7 @@ async function generateCopyAndPrompt(row, requestApi) {
       );
       return { ...copy, provider: "OpenRouter" };
     } catch (error) {
-      failures.push(`OpenRouter: ${safeErrorMessage(error)}`);
+      failures.push(`OpenRouter: ${safeErrorMessage(addTimeoutStep("llm_copy", error))}`);
     }
   }
   const nvidiaKeys = parseKeys(process.env.NVIDIA_API_KEY);
@@ -571,7 +581,7 @@ async function generateCopyAndPrompt(row, requestApi) {
       );
       return { ...copy, provider: "NVIDIA NIM" };
     } catch (error) {
-      failures.push(`NVIDIA NIM: ${safeErrorMessage(error)}`);
+      failures.push(`NVIDIA NIM: ${safeErrorMessage(addTimeoutStep("llm_copy", error))}`);
     }
   }
   if (!nvidiaKeys.length && !openRouterKeys.length && !geminiKeys.length) {
@@ -775,7 +785,7 @@ async function uploadProductImage(sourceUrl, row, index, requestApi) {
     return {
       url: sourceUrl,
       provider: "Amazon source image URL",
-      fallbackReason: safeErrorMessage(error),
+      fallbackReason: safeErrorMessage(addTimeoutStep("image_gen", error)),
     };
   }
 }
@@ -815,7 +825,7 @@ async function generateHostedImages(row, generatedCopy, requestApi) {
     } catch (error) {
       return {
         coverUrl: "",
-        skippedReason: `Real-product cover generation failed: ${safeErrorMessage(error)}`,
+        skippedReason: `Real-product cover generation failed: ${safeErrorMessage(addTimeoutStep("image_gen", error))}`,
       };
     }
   })();
@@ -888,14 +898,10 @@ async function parseRequestBody(req) {
 
 export default async (req, options = {}) => {
   const startedAt = Date.now();
-  const background = options.background === true;
-  const maxDeadlineMs = background
-    ? BACKGROUND_FUNCTION_DEADLINE_MS
-    : FUNCTION_DEADLINE_MS;
   const requestedDeadline = Number(options.deadlineMs);
   const deadlineMs = Number.isFinite(requestedDeadline) && requestedDeadline > 0
-    ? Math.min(maxDeadlineMs, requestedDeadline)
-    : maxDeadlineMs;
+    ? Math.min(FUNCTION_DEADLINE_MS, requestedDeadline)
+    : FUNCTION_DEADLINE_MS;
   try {
     if (req && req.method && req.method !== "POST") {
       return json({ error: "Method not allowed" }, 405);
@@ -921,7 +927,14 @@ export default async (req, options = {}) => {
       return json({ error: "Unauthorized" }, 401);
     }
 
-    const rows = await getRows({ timeoutMs: remainingTimeoutMs(startedAt, deadlineMs) });
+    let rows;
+    try {
+      rows = await getRows({
+        timeoutMs: remainingTimeoutMs(startedAt, deadlineMs, "sheets_read"),
+      });
+    } catch (error) {
+      throw addTimeoutStep("sheets_read", error);
+    }
     const requireApproval = String(process.env.REQUIRE_APPROVAL || "false").toLowerCase() === "true";
     const row = body && body.id != null
       ? rows.find((item) => String(item.id) === String(body.id))
@@ -968,13 +981,14 @@ export default async (req, options = {}) => {
       reserveMs = FALLBACK_RESERVE_MS,
       maxTimeoutMs = REQUEST_TIMEOUT_MS
     ) => {
+      const step = maxTimeoutMs === LLM_TIMEOUT_MS ? "llm_copy" : "image_gen";
       const timeoutMs = Math.min(
         REQUEST_TIMEOUT_MS,
         maxTimeoutMs,
-        remainingTimeoutMs(startedAt, deadlineMs) - reserveMs
+        remainingTimeoutMs(startedAt, deadlineMs, step) - reserveMs
       );
       if (timeoutMs <= 0) {
-        throw new Error("Generation time reserved for source-image fallback and Sheet update");
+        throw new Error(`${step}: generation time reserved for source-image fallback and Sheet update`);
       }
       if (maxTimeoutMs === LLM_TIMEOUT_MS) {
         const controller = new AbortController();
@@ -992,14 +1006,14 @@ export default async (req, options = {}) => {
           });
         } catch (error) {
           if (controller.signal.aborted) {
-            throw new Error(`LLM request timed out after ${timeoutMs} ms`);
+            throw new Error(`${step}: LLM request timed out after ${timeoutMs} ms`);
           }
           const service = serviceNameForUrl(url);
           const wrappedError = new Error(
             `${service || "Upstream service"} request failed: ${safeErrorMessage(error)}`
           );
           if (service) wrappedError.service = service;
-          throw wrappedError;
+          throw addTimeoutStep(step, wrappedError);
         } finally {
           clearTimeout(timeout);
         }
@@ -1015,7 +1029,7 @@ export default async (req, options = {}) => {
           `${service || "Upstream service"} request failed: ${safeErrorMessage(error)}`
         );
         if (service) wrappedError.service = service;
-        throw wrappedError;
+        throw addTimeoutStep(step, wrappedError);
       }
     };
 
@@ -1076,16 +1090,20 @@ export default async (req, options = {}) => {
     };
 
     if (options.persist !== false) {
-      await updateRow(
-        {
-          id: row.id,
-          ai_title: updated.ai_title,
-          ai_description: updated.ai_description,
-          image: updated.image,
-          board: updated.board,
-        },
-        { timeoutMs: remainingTimeoutMs(startedAt, deadlineMs) }
-      );
+      try {
+        await updateRow(
+          {
+            id: row.id,
+            ai_title: updated.ai_title,
+            ai_description: updated.ai_description,
+            image: updated.image,
+            board: updated.board,
+          },
+          { timeoutMs: remainingTimeoutMs(startedAt, deadlineMs, "sheets_write") }
+        );
+      } catch (error) {
+        throw addTimeoutStep("sheets_write", error);
+      }
     }
 
     return json({
@@ -1116,7 +1134,7 @@ export default async (req, options = {}) => {
     console.error("[generate-pin]", message);
     const statusCode = message === "Invalid JSON request body"
       ? 400
-      : /timeout|timed out|aborted/i.test(message)
+      : /timeout|timed out|aborted|deadline elapsed|\b504\b/i.test(message)
         ? 504
         : 500;
     return json({
