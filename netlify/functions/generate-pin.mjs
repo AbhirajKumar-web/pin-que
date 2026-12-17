@@ -7,12 +7,12 @@ import { getRows, redactSecrets, updateRow } from "../lib/sheet.mjs";
 const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
 const NVIDIA_API = "https://integrate.api.nvidia.com/v1/chat/completions";
 const IMGBB_API = "https://api.imgbb.com/1/upload";
-const REQUEST_TIMEOUT_MS = 15000;
-const LLM_TIMEOUT_MS = 12000;
-const FUNCTION_DEADLINE_MS = 26000;
+const REQUEST_TIMEOUT_MS = 8000;
+const LLM_TIMEOUT_MS = 7000;
+const FUNCTION_DEADLINE_MS = 8500;
 const BACKGROUND_FUNCTION_DEADLINE_MS = 120000;
-const FALLBACK_RESERVE_MS = 5000;
-const SHEET_UPDATE_RESERVE_MS = 4000;
+const FALLBACK_RESERVE_MS = 1500;
+const SHEET_UPDATE_RESERVE_MS = 1000;
 const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
 const COVER_FONT_PATH = resolve(process.cwd(), "netlify", "functions", "fonts", "Inter-Variable.ttf");
 const COVER_BACKGROUND = "#F5F1EB";
@@ -1068,7 +1068,11 @@ export default async (req, options = {}) => {
   } catch (error) {
     const message = safeErrorMessage(error);
     console.error("[generate-pin]", message);
-    const statusCode = message === "Invalid JSON request body" ? 400 : 500;
+    const statusCode = message === "Invalid JSON request body"
+      ? 400
+      : /timeout|timed out|aborted/i.test(message)
+        ? 504
+        : 500;
     return json({ error: message }, statusCode);
   }
 };

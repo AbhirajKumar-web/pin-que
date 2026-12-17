@@ -890,6 +890,23 @@
       return response;
     }
 
+    function parseResponseText(bodyText) {
+      if (!bodyText || !bodyText.trim()) return null;
+      try {
+        return JSON.parse(bodyText);
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function responseErrorMessage(response, bodyText, data, fallback) {
+      const message = data && (data.error || data.message);
+      const detail = message || (bodyText && bodyText.trim().slice(0, 300));
+      return detail
+        ? fallback + ": " + detail
+        : fallback + " (HTTP " + response.status + ")";
+    }
+
     // -------------------- Sheet / Demo Data Layer --------------------
     async function loadRows(opts) {
       const silent = opts && opts.silent;
@@ -991,8 +1008,17 @@
             body: JSON.stringify({ token: CONFIG.TOKEN, id: id })
           });
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "AI generation failed");
+        const bodyText = await res.text();
+        const data = parseResponseText(bodyText);
+        if (!res.ok) {
+          throw new Error(responseErrorMessage(res, bodyText, data, "AI generation failed"));
+        }
+        if (!data) {
+          const detail = bodyText && bodyText.trim()
+            ? "Invalid JSON response: " + bodyText.trim().slice(0, 300)
+            : "Empty response";
+          throw new Error("AI generation failed (HTTP " + res.status + "): " + detail);
+        }
         if (data.dryRun) {
           toast(data.message || "AI generation is disabled in dry-run mode", "warning");
           return;
@@ -1550,6 +1576,8 @@
             body: JSON.stringify({ token: CONFIG.TOKEN })
           });
         });
+        const responseText = await response.text();
+        const responseData = parseResponseText(responseText);
         if (response.status === 202) {
           clearInterval(progressTimer);
           message.textContent = "Autopilot started in background...";
@@ -1568,8 +1596,15 @@
           }
           return;
         }
-        const result = await response.text();
-        if (!response.ok) throw new Error(result || "HTTP " + response.status);
+        if (!response.ok) {
+          throw new Error(responseErrorMessage(response, responseText, responseData, "Autopilot run failed"));
+        }
+        if (response.status !== 202 && (!responseText || !responseText.trim())) {
+          throw new Error("Autopilot run returned an empty response (HTTP " + response.status + ")");
+        }
+        const result = responseData && (responseData.message || responseData.result)
+          ? responseData.message || responseData.result
+          : responseText;
         logEvent("automation", result);
         await loadRows({ silent: false });
         renderLog();
