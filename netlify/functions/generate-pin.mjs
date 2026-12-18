@@ -91,6 +91,7 @@ function serviceNameForUrl(value) {
   if (hostname === "openrouter.ai") return "OpenRouter";
   if (hostname === "integrate.api.nvidia.com") return "NVIDIA NIM";
   if (hostname === "api.imgbb.com") return "ImgBB";
+  if (hostname === "freeimage.host" || hostname.endsWith(".freeimage.host")) return "Freeimage.host";
   if (hostname.endsWith("amazon.com") || hostname.endsWith("media-amazon.com")) return "Amazon image";
   return null;
 }
@@ -98,7 +99,7 @@ function serviceNameForUrl(value) {
 function serviceNameForError(error, message) {
   if (error && error.service) return error.service;
   if (/sheet api/i.test(message)) return "Google Sheets";
-  const serviceMatch = message.match(/\b(Gemini|OpenRouter|NVIDIA NIM|ImgBB|Cloudinary|Amazon image)\b/i);
+  const serviceMatch = message.match(/\b(Gemini|OpenRouter|NVIDIA NIM|ImgBB|Freeimage\.host|Cloudinary|Amazon image)\b/i);
   return serviceMatch ? serviceMatch[1] : null;
 }
 
@@ -158,7 +159,8 @@ function hostedCoverUrl(value) {
   if (!firstUrl) return null;
   try {
     const url = new URL(firstUrl);
-    return url.protocol === "https:" && url.hostname.toLowerCase() === "i.ibb.co"
+    return url.protocol === "https:" &&
+      ["i.ibb.co", "iili.io"].includes(url.hostname.toLowerCase())
       ? firstUrl
       : null;
   } catch {
@@ -695,26 +697,68 @@ async function fetchReferenceImage(sourceImage, requestApi, reserveMs) {
 }
 
 async function hostImage(image, row, requestApi, reserveMs = SHEET_UPDATE_RESERVE_MS) {
-  if (!process.env.IMGBB_API_KEY) {
-    throw new Error("IMGBB_API_KEY is required to host the generated image");
-  }
-  const form = new FormData();
-  form.set("key", process.env.IMGBB_API_KEY);
-  form.set("image", image.bytes.toString("base64"));
   const extension = image.mimeType === "image/jpeg"
     ? ".jpg"
     : image.mimeType === "image/png"
       ? ".png"
       : "";
-  form.set("name", `pin-${text(row.id) || "generated"}${extension}`);
-  const response = await requestApi(IMGBB_API, { method: "POST", body: form }, reserveMs);
-  const data = await responseJson(response, "ImgBB");
-  const imageUrl = data.data && data.data.url;
-  if (!validHttpUrl(imageUrl)) throw new Error("ImgBB did not return a public HTTP(S) image URL");
-  if (image.mimeType === "image/jpeg" && !new URL(imageUrl).pathname.toLowerCase().endsWith(".jpg")) {
-    throw new Error("ImgBB did not return a .jpg URL for the generated JPEG image");
+  const imageName = `pin-${text(row.id) || "generated"}${extension}`;
+  let imgbbError = null;
+
+  if (process.env.IMGBB_API_KEY) {
+    try {
+      const form = new FormData();
+      form.set("key", process.env.IMGBB_API_KEY);
+      form.set("image", image.bytes.toString("base64"));
+      form.set("name", imageName);
+      const response = await requestApi(IMGBB_API, { method: "POST", body: form }, reserveMs);
+      const data = await responseJson(response, "ImgBB");
+      const imageUrl = data.data && data.data.url;
+      if (!validHttpUrl(imageUrl)) {
+        throw new Error("ImgBB did not return a public HTTP(S) image URL");
+      }
+      if (
+        image.mimeType === "image/jpeg" &&
+        !new URL(imageUrl).pathname.toLowerCase().endsWith(".jpg")
+      ) {
+        throw new Error("ImgBB did not return a .jpg URL for the generated JPEG image");
+      }
+      return imageUrl;
+    } catch (error) {
+      imgbbError = error;
+    }
   }
-  return imageUrl;
+
+  const freeimageKey = text(process.env.FREEIMAGE_API_KEY);
+  if (!freeimageKey) {
+    throw new Error(
+      `Freeimage.host fallback requires FREEIMAGE_API_KEY${imgbbError ? `; ImgBB failed: ${safeErrorMessage(imgbbError)}` : ""}`
+    );
+  }
+  const freeimageForm = new FormData();
+  freeimageForm.set("key", freeimageKey);
+  freeimageForm.set("action", "upload");
+  freeimageForm.set("source", image.bytes.toString("base64"));
+  freeimageForm.set("format", "json");
+  try {
+    const response = await requestApi(
+      "https://freeimage.host/api/1/upload",
+      { method: "POST", body: freeimageForm },
+      reserveMs
+    );
+    const data = await responseJson(response, "Freeimage.host");
+    const imageUrl = data.data && data.data.image && data.data.image.url;
+    if (!validHttpUrl(imageUrl)) {
+      throw new Error("Freeimage.host did not return a public HTTP(S) image URL");
+    }
+    return imageUrl;
+  } catch (error) {
+    const freeimageError = safeErrorMessage(error);
+    const imgbbFailure = imgbbError
+      ? `; ImgBB failed: ${safeErrorMessage(imgbbError)}`
+      : "";
+    throw new Error(`Freeimage.host failed: ${freeimageError}${imgbbFailure}`);
+  }
 }
 
 function isAmazonProductImage(value) {
