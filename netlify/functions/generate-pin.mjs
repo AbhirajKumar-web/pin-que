@@ -92,6 +92,7 @@ function serviceNameForUrl(value) {
   if (hostname === "integrate.api.nvidia.com") return "NVIDIA NIM";
   if (hostname === "api.imgbb.com") return "ImgBB";
   if (hostname === "freeimage.host" || hostname.endsWith(".freeimage.host")) return "Freeimage.host";
+  if (hostname === "catbox.moe" || hostname.endsWith(".catbox.moe")) return "Catbox.moe";
   if (hostname.endsWith("amazon.com") || hostname.endsWith("media-amazon.com")) return "Amazon image";
   return null;
 }
@@ -99,7 +100,7 @@ function serviceNameForUrl(value) {
 function serviceNameForError(error, message) {
   if (error && error.service) return error.service;
   if (/sheet api/i.test(message)) return "Google Sheets";
-  const serviceMatch = message.match(/\b(Gemini|OpenRouter|NVIDIA NIM|ImgBB|Freeimage\.host|Cloudinary|Amazon image)\b/i);
+  const serviceMatch = message.match(/\b(Gemini|OpenRouter|NVIDIA NIM|ImgBB|Freeimage\.host|Catbox\.moe|Cloudinary|Amazon image)\b/i);
   return serviceMatch ? serviceMatch[1] : null;
 }
 
@@ -160,7 +161,7 @@ function hostedCoverUrl(value) {
   try {
     const url = new URL(firstUrl);
     return url.protocol === "https:" &&
-      ["i.ibb.co", "iili.io"].includes(url.hostname.toLowerCase())
+      ["i.ibb.co", "iili.io", "files.catbox.moe"].includes(url.hostname.toLowerCase())
       ? firstUrl
       : null;
   } catch {
@@ -729,35 +730,71 @@ async function hostImage(image, row, requestApi, reserveMs = SHEET_UPDATE_RESERV
     }
   }
 
+  const freeimageFailures = [];
   const freeimageKey = text(process.env.FREEIMAGE_API_KEY);
-  if (!freeimageKey) {
-    throw new Error(
-      `Freeimage.host fallback requires FREEIMAGE_API_KEY${imgbbError ? `; ImgBB failed: ${safeErrorMessage(imgbbError)}` : ""}`
-    );
-  }
-  const freeimageForm = new FormData();
-  freeimageForm.set("key", freeimageKey);
-  freeimageForm.set("action", "upload");
-  freeimageForm.set("source", image.bytes.toString("base64"));
-  freeimageForm.set("format", "json");
   try {
+    if (!freeimageKey) {
+      freeimageFailures.push("FREEIMAGE_API_KEY is not configured");
+    } else {
+      const freeimageForm = new FormData();
+      const imageBlob = new Blob([image.bytes], { type: image.mimeType || "image/jpeg" });
+      freeimageForm.set("key", freeimageKey);
+      freeimageForm.set("action", "upload");
+      freeimageForm.set("source", imageBlob, "cover.jpg");
+      freeimageForm.set("format", "json");
+      const response = await requestApi(
+        "https://freeimage.host/api/1/upload",
+        { method: "POST", body: freeimageForm },
+        reserveMs
+      );
+      const rawResponse = await response.text();
+      let data;
+      try {
+        data = JSON.parse(rawResponse);
+      } catch {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error(`Freeimage.host request failed (HTTP ${response.status}): ${rawResponse || "empty response"}`);
+      }
+      const imageUrl = data?.image?.url ||
+        data?.image?.display_url ||
+        data?.data?.image?.url ||
+        data?.data?.image?.display_url;
+      if (!validHttpUrl(imageUrl)) {
+        throw new Error(
+          `Freeimage.host did not return an image URL: ${rawResponse || "empty response"}`
+        );
+      }
+      return imageUrl;
+    }
+  } catch (error) {
+    freeimageFailures.push(safeErrorMessage(error));
+  }
+
+  try {
+    const catboxForm = new FormData();
+    const imageBlob = new Blob([image.bytes], { type: image.mimeType || "image/jpeg" });
+    catboxForm.set("reqtype", "fileupload");
+    catboxForm.set("fileToUpload", imageBlob, "cover.jpg");
     const response = await requestApi(
-      "https://freeimage.host/api/1/upload",
-      { method: "POST", body: freeimageForm },
+      "https://catbox.moe/user/api.php",
+      { method: "POST", body: catboxForm },
       reserveMs
     );
-    const data = await responseJson(response, "Freeimage.host");
-    const imageUrl = data.data && data.data.image && data.data.image.url;
-    if (!validHttpUrl(imageUrl)) {
-      throw new Error("Freeimage.host did not return a public HTTP(S) image URL");
+    const hostedUrl = (await response.text()).trim();
+    if (!response.ok) {
+      throw new Error(`Catbox.moe request failed (HTTP ${response.status}): ${hostedUrl || "empty response"}`);
     }
-    return imageUrl;
+    if (hostedUrl.startsWith("https://")) return hostedUrl;
+    throw new Error(`Catbox.moe did not return an HTTPS image URL: ${hostedUrl || "empty response"}`);
   } catch (error) {
-    const freeimageError = safeErrorMessage(error);
-    const imgbbFailure = imgbbError
-      ? `; ImgBB failed: ${safeErrorMessage(imgbbError)}`
-      : "";
-    throw new Error(`Freeimage.host failed: ${freeimageError}${imgbbFailure}`);
+    const failures = [
+      ...(imgbbError ? [`ImgBB: ${safeErrorMessage(imgbbError)}`] : []),
+      ...freeimageFailures.map((failure) => `Freeimage.host: ${failure}`),
+      `Catbox.moe: ${safeErrorMessage(error)}`,
+    ];
+    throw new Error(`Image hosting failed: ${failures.join("; ")}`);
   }
 }
 
