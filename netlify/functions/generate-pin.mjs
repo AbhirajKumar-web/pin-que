@@ -16,21 +16,37 @@ const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
 const COVER_FONT_PATH = resolve(process.cwd(), "netlify", "functions", "fonts", "Inter-Variable.ttf");
 const COVER_BACKGROUND = "#F5F1EB";
 const DESCRIPTION_DISCLOSURE = "#ad As an Amazon Associate I earn from qualifying purchases.";
-const DESCRIPTION_CTA = "Tap to check price on Amazon.";
+const DESCRIPTION_CTA = "Tap Visit to check today's price on Amazon.";
 const ALLOWED_BOARDS = [
-  "Aesthetic Bedroom Decor",
-  "Budget Hostel Room Decor",
-  "Desk Setup Finds",
-  "Unique Gift Ideas",
-  "Kitchen Finds",
-  "Indian Home Decor",
+  "Indian Bedroom Wall Decor",
+  "Cozy Room Lighting & Fairy Lights",
+  "Aesthetic Desk Setup India",
+  "Budget Amazon Finds Under ₹999",
+  "Aesthetic Amazon Home Finds",
 ];
+const LEGACY_BOARDS = new Set([
+  "home decor",
+  "ideas",
+  "aesthetic bedroom decor",
+  "budget hostel room decor",
+  "desk setup finds",
+  "unique gift ideas",
+  "kitchen finds",
+  "indian home decor",
+]);
 const BANNED_COPY_PHRASES = [
   "cozy room vibes",
   "elevate your space",
   "transform your space",
   "budget room decor india",
   "must-have",
+  "instant wall",
+  "instant room",
+  "instant makeover",
+  "instant glow",
+  "wall vibes",
+  "room glow",
+  "swipe to see",
 ];
 
 const json = (body, status = 200) =>
@@ -150,28 +166,42 @@ function hostedCoverUrl(value) {
   }
 }
 
+function isLegacyOrMissingBoard(boardValue) {
+  const normalized = text(boardValue).toLowerCase();
+  return !normalized || LEGACY_BOARDS.has(normalized);
+}
+
 function missingContent(row) {
   return Boolean(text(row.angle)) ||
     !text(row.ai_title) ||
     !text(row.ai_description) ||
     !parsePinImageUrls(row.image).length ||
-    !text(row.board) ||
-    text(row.board).toLowerCase() === "home decor";
+    isLegacyOrMissingBoard(row.board);
 }
 
 function fallbackBoard(row) {
   const context = `${text(row.angle)} ${text(row.product)}`.toLowerCase();
-  if (/\bgift\b|\bpresent\b/.test(context)) return "Unique Gift Ideas";
-  if (/\bkitchen\b|\bcookware\b|\bcook\b|\bcoffee\b|\btea\b/.test(context)) return "Kitchen Finds";
-  if (/\bdesk\b|\bworkspace\b|\bstudy\b|\bkeyboard\b|\bmonitor\b/.test(context)) return "Desk Setup Finds";
-  if (/\bhostel\b|\bdorm\b|\bbudget\b|\bunder\s*₹?\d+/.test(context)) return "Budget Hostel Room Decor";
-  if (/\bbedroom\b|\bbed\b|\bwall\b|\broom\b|\bdecor\b/.test(context)) return "Aesthetic Bedroom Decor";
-  return "Indian Home Decor";
+  if (/\blamp\b|\blight\b|\bfairy\b|\bstring\b|\bneon\b|\bsunset\b|\bdiya\b|\blantern\b|\bled\b/.test(context)) {
+    return "Cozy Room Lighting & Fairy Lights";
+  }
+  if (/\bdesk\b|\bworkspace\b|\bstudy\b|\bkeyboard\b|\bmonitor\b|\borganizer\b|\btable\b|\bplant\b/.test(context)) {
+    return "Aesthetic Desk Setup India";
+  }
+  if (/\bwall\b|\bposter\b|\bframe\b|\bsticker\b|\bvine\b|\bgarland\b|\bhanging\b|\bclock\b|\bmirror\b|\bpainting\b|\btapestry\b/.test(context)) {
+    return "Indian Bedroom Wall Decor";
+  }
+  if (/\bhostel\b|\bdorm\b|\bbudget\b|\bunder\s*₹?\d+|\baffordable\b/.test(context)) {
+    return "Budget Amazon Finds Under ₹999";
+  }
+  return "Aesthetic Amazon Home Finds";
 }
 
 function selectBoard(value, row) {
   const existingBoard = text(row.board);
-  if (existingBoard && existingBoard.toLowerCase() !== "home decor") return existingBoard;
+  if (existingBoard && !isLegacyOrMissingBoard(existingBoard)) {
+    const exactMatch = ALLOWED_BOARDS.find((board) => board.toLowerCase() === existingBoard.toLowerCase());
+    if (exactMatch) return exactMatch;
+  }
   const requestedBoard = text(value && value.board).toLowerCase();
   return ALLOWED_BOARDS.find((board) => board.toLowerCase() === requestedBoard) || fallbackBoard(row);
 }
@@ -196,12 +226,12 @@ function normalizeDescription(value, product) {
     .filter(Boolean);
   const lastSentence = sentences[sentences.length - 1] || "";
   const hasCallToAction = /^(?:tap|click|check|shop|see)\b/i.test(lastSentence) &&
-    /(?:amazon|price)\b/i.test(lastSentence);
+    /(?:amazon|price|visit)\b/i.test(lastSentence);
   const callToAction = hasCallToAction
     ? sentences.pop().slice(0, 100).replace(/[.!?]*$/, ".")
     : DESCRIPTION_CTA;
   let body = sentences.slice(0, 2).join(" ").trim();
-  if (!body) body = `This ${product} makes everyday use feel simple and thoughtfully considered.`;
+  if (!body) body = `Upgrade your Indian bedroom or desk with this ${product} available on Amazon India.`;
   if (!/[.!?]$/.test(body)) body += ".";
 
   const maxBodyLength = 500 - DESCRIPTION_DISCLOSURE.length - callToAction.length - 2;
@@ -218,7 +248,7 @@ function imagePrompt(row) {
     "Create a crisp, realistic editorial interior photograph in a vertical 2:3 composition.",
     "Shot on a 50mm prime lens with natural directional window light or warm practical tungsten lighting.",
     `Feature this product: ${text(row.product)}.`,
-    `Style it in a clean modern Indian bedroom, desk, or living corner suited to the "${text(row.board) || "Home Decor"}" board.`,
+    `Style it in a clean modern Indian bedroom, desk, or living corner suited to the "${text(row.board) || "Aesthetic Amazon Home Finds"}" board.`,
     "Show rich, realistic wood grain, linen, plaster, and matte ceramic textures with sharp focus on the styled product.",
     "Leave clean negative space in the bottom third for a separate typography overlay.",
     "No baked-in text, lettering, logos, watermarks, borders, or collage panels; avoid heavy bokeh over the subject, neon tropes, and plastic AI-glow lighting.",
@@ -230,18 +260,29 @@ function containsBannedCopy(value) {
   return BANNED_COPY_PHRASES.some((phrase) => lowered.includes(phrase));
 }
 
+function fallbackHookText(product) {
+  const cleaned = text(product)
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^A-Za-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((word) => word && !/^(for|with|and|the|of|in|by|set|pack)$/i.test(word))
+    .slice(0, 4)
+    .join(" ")
+    .toUpperCase();
+  const words = cleaned.split(" ").filter(Boolean);
+  if (words.length >= 2) return cleaned;
+  return "AESTHETIC HOME DECOR FIND";
+}
+
 function normalizeTitle(value, product) {
   let title = text(value).replace(/\s*\|.*$/, "").replace(/\s+/g, " ").trim();
   if (!title || containsBannedCopy(title)) {
-    title = `The ${product} Detail That Makes Your Space Feel Finished`;
+    title = `${product} for Indian Bedroom & Home Decor (Amazon Find)`;
   }
-  if (title.length < 50) {
-    title = `${title.replace(/[.!?]+$/, "")} — a room detail worth saving for a warmer, more finished space`;
+  if (title.length < 45) {
+    title = `${title.replace(/[.!?]+$/, "")} — Amazon India Home Decor Find`;
   }
-  if (title.length < 50) {
-    title = `A thoughtful ${product} find for a warmer, more personal room refresh`;
-  }
-  return title.slice(0, 75).trimEnd();
+  return title.slice(0, 85).trimEnd();
 }
 
 function splitHookLines(hookText) {
@@ -289,7 +330,7 @@ function measureOutlineText(font, value, fontSize, tracking = 0) {
   return width;
 }
 
-function outlineText(font, value, fontSize, baseline, centerX, tracking = 0) {
+function outlineText(font, value, fontSize, baseline, centerX, tracking = 0, fill = "#FFFFFF") {
   const characters = Array.from(value);
   const totalWidth = measureOutlineText(font, value, fontSize, tracking);
   let x = centerX - totalWidth / 2;
@@ -298,7 +339,7 @@ function outlineText(font, value, fontSize, baseline, centerX, tracking = 0) {
     const glyph = font.charToGlyph(character);
     if (!/\s/.test(character)) {
       const path = glyph.getPath(x, baseline, fontSize).toPathData(2);
-      if (path) paths.push(`<path d="${path}" fill="#FFFFFF"/>`);
+      if (path) paths.push(`<path d="${path}" fill="${fill}"/>`);
     }
     x += glyph.advanceWidth * fontSize / font.unitsPerEm;
     if (index < characters.length - 1) x += tracking;
@@ -309,29 +350,53 @@ function outlineText(font, value, fontSize, baseline, centerX, tracking = 0) {
 export async function createCoverOverlaySvg(hookText) {
   const width = 1024;
   const height = 1536;
-  const horizontalPadding = 102;
+  const horizontalPadding = 88;
   const safeTextWidth = width - horizontalPadding * 2;
   const lines = splitHookLines(text(hookText).toUpperCase());
   const font = await getCoverFont();
-  const kicker = "SWIPE TO SEE PRODUCT";
+
+  const kicker = "AMAZON INDIA FIND";
   const kickerSize = Math.min(
-    20,
-    20 * safeTextWidth / Math.max(1, measureOutlineText(font, kicker, 20, 2.5))
+    22,
+    22 * safeTextWidth / Math.max(1, measureOutlineText(font, kicker, 22, 3.2))
   );
-  const kickerPaths = outlineText(font, kicker, kickerSize, 1155, width / 2, 2.5);
+  const kickerBaseline = lines.length === 1 ? 1170 : 1125;
+  const kickerPaths = outlineText(font, kicker, kickerSize, kickerBaseline, width / 2, 3.2, "#F4C430");
+
   const headlinePaths = lines.map((line, index) => {
-    const fontSize = Math.min(102, safeTextWidth / Math.max(1, measureOutlineText(font, line, 1)));
-    const baseline = lines.length === 1 ? 1375 : index === 0 ? 1280 : 1405;
-    return outlineText(font, line, fontSize, baseline, width / 2);
+    const maxLineSize = lines.length === 1 ? 94 : 88;
+    const fontSize = Math.min(maxLineSize, safeTextWidth / Math.max(1, measureOutlineText(font, line, 1)));
+    const baseline = lines.length === 1 ? 1295 : index === 0 ? 1235 : 1345;
+    return outlineText(font, line, fontSize, baseline, width / 2, 0, "#FFFFFF");
   }).join("\n");
+
+  const ctaLabel = "TAP VISIT TO SHOP ON AMAZON";
+  const ctaFontSize = Math.min(
+    23,
+    23 * (safeTextWidth - 80) / Math.max(1, measureOutlineText(font, ctaLabel, 23, 1.5))
+  );
+  const ctaTextWidth = measureOutlineText(font, ctaLabel, ctaFontSize, 1.5);
+  const pillWidth = Math.min(safeTextWidth, Math.round(ctaTextWidth + 76));
+  const pillHeight = 60;
+  const pillX = Math.round((width - pillWidth) / 2);
+  const pillY = 1405;
+  const ctaBaseline = pillY + Math.round(pillHeight / 2 + ctaFontSize * 0.36);
+  const ctaPaths = outlineText(font, ctaLabel, ctaFontSize, ctaBaseline, width / 2, 1.5, "#111111");
+
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     "<defs>",
-    '<linearGradient id="bottom-scrim" x1="0" y1="998" x2="0" y2="1536" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.72"/></linearGradient>',
+    '<linearGradient id="bottom-scrim" x1="0" y1="880" x2="0" y2="1536" gradientUnits="userSpaceOnUse">',
+    '<stop offset="0" stop-color="#000000" stop-opacity="0"/>',
+    '<stop offset="0.45" stop-color="#000000" stop-opacity="0.58"/>',
+    '<stop offset="1" stop-color="#000000" stop-opacity="0.88"/>',
+    "</linearGradient>",
     "</defs>",
-    '<rect x="0" y="998" width="1024" height="538" fill="url(#bottom-scrim)"/>',
+    '<rect x="0" y="880" width="1024" height="656" fill="url(#bottom-scrim)"/>',
     kickerPaths,
     headlinePaths,
+    `<rect x="${pillX}" y="${pillY}" width="${pillWidth}" height="${pillHeight}" rx="30" fill="#FFFFFF"/>`,
+    ctaPaths,
     "</svg>",
   ].join("\n");
 }
@@ -395,12 +460,12 @@ function validateGeneratedCopy(value, row, provider) {
   const suppliedHook = text(value && value.hook_text).toUpperCase().replace(/\s+/g, " ");
   const hookWords = suppliedHook.split(" ").filter(Boolean);
   const hookText =
-    hookWords.length >= 3 &&
+    hookWords.length >= 2 &&
     hookWords.length <= 5 &&
     /^[A-Z0-9 '-]+$/.test(suppliedHook) &&
     !containsBannedCopy(suppliedHook)
       ? suppliedHook
-      : "INSTANT WALL UPGRADE";
+      : fallbackHookText(row.product);
   const suppliedCoverPrompt = text(value && value.cover_prompt);
   if (!aiTitle || !aiDescription || !suppliedCoverPrompt) {
     throw new Error(`${provider} response must include ai_title, ai_description, hook_text, and cover_prompt`);
@@ -425,17 +490,15 @@ function validateGeneratedCopy(value, row, provider) {
 function copyPrompt(row) {
   const angle = text(row.angle);
   return [
-    "Create engaging Pinterest affiliate-pin content tailored for Indian shoppers.",
+    "You are a Pinterest affiliate marketer targeting Indian home decor shoppers.",
     `Product: ${text(row.product)}`,
-    `Creative angle: ${angle || "Choose the strongest product-use, room-upgrade, or gifting angle."}`,
-    `Pinterest board: ${text(row.board) || "General"}`,
+    `Creative angle: ${angle || "Highlight the exact product name and how it upgrades an Indian bedroom, desk, or home."}`,
     `Choose exactly one best-matching board for this product from: ${ALLOWED_BOARDS.join(", ")}.`,
     'Return only a strict JSON object with string fields "ai_title", "ai_description", "hook_text", "cover_prompt", and "board".',
-    '"ai_title" must be 50 to 75 characters, sound like a real Pinterest creator saving a great find, and focus on a visual transformation, thoughtful gift, or room upgrade. Do not keyword-stuff or use pipe separators.',
-    `"ai_description" must be 2 to 3 natural, readable sentences focused on the product's use case. Include relevant SEO phrases such as Amazon India finds, hostel room decor, or desk setup naturally. End with a direct CTA such as "${DESCRIPTION_CTA}" followed by "${DESCRIPTION_DISCLOSURE}".`,
-    "Use no more than one optional, relevant hashtag in the description; never stuff hashtags.",
-    '"hook_text" must be a punchy, specific, curiosity-driven uppercase headline of 3 to 5 words.',
-    '"ai_title" and "hook_text" must not use these clichés or filler phrases: "Cozy Room Vibes", "Elevate Your Space", "Transform Your Space", "Budget Room Decor India", or "Must-Have".',
+    '"ai_title" must be 45 to 85 characters and front-load the exact product name in the first 35 characters (e.g. "3D Gold Butterfly Wall Stickers for Indian Bedroom Decor"). Do not use pipe separators or vague openers.',
+    `"ai_description" must be 2 to 3 natural, readable sentences explaining what the product is and where to use it (Indian bedroom, hostel room, desk setup). End with "${DESCRIPTION_CTA}" followed by "${DESCRIPTION_DISCLOSURE}". Do not stuff hashtags.`,
+    '"hook_text" must be 3 to 5 UPPERCASE words naming the EXACT physical product clearly (e.g. "3D GOLD BUTTERFLY STICKERS", "AUTUMN MAPLE LEAF GARLAND", "PHOTO CLIP FAIRY LIGHTS"). NEVER write vague phrases like "INSTANT WALL VIBES", "INSTANT ROOM MAKEOVER", "INSTANT GOLD WALL GLOW", or "SWIPE TO SEE PRODUCT".',
+    '"ai_title" and "hook_text" must NEVER use clichés: "Cozy Room Vibes", "Elevate Your Space", "Transform Your Space", "Instant Wall", "Instant Room", "Instant Makeover", "Wall Vibes", or "Must-Have".',
     '"cover_prompt" must describe a crisp, realistic editorial interior photograph in vertical 2:3 aspect ratio, shot on a 50mm prime lens with natural directional window light or warm practical tungsten lighting. Include rich wood grain, linen, plaster, or matte ceramic textures and sharp focus on the styled product in a clean modern Indian bedroom, desk, or living corner. Leave clean negative space in the bottom third for a separate typography overlay. Explicitly forbid baked-in text, watermarks, heavy bokeh blur over the subject, neon tropes, and plastic AI-glow lighting.',
     angle ? `Make hook_text, ai_title, ai_description, and cover_prompt specifically reflect the "${angle}" angle.` : "",
   ].join("\n");
@@ -496,7 +559,7 @@ async function generateWithNvidia(row, requestApi, key) {
 }
 
 async function generateWithOpenRouter(row, requestApi, key) {
-  const response = await requestApi("https://openrouter.ai/api/v1/chat/completions", {
+  const response = await requestApi("[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${key}`,
@@ -951,7 +1014,7 @@ export default async (req, options = {}) => {
     const needsCopy = hasAngle || !text(row.ai_title) || !text(row.ai_description);
     const needsImage = parsePinImageUrls(row.image).length === 0;
     const needsCover = hasAngle || !hostedCoverUrl(row.image);
-    const needsBoard = !text(row.board) || text(row.board).toLowerCase() === "home decor";
+    const needsBoard = isLegacyOrMissingBoard(row.board);
     if (!needsCopy && !needsImage && !needsCover && !needsBoard) {
       return json({
         ok: true,
@@ -1047,20 +1110,20 @@ export default async (req, options = {}) => {
     const generatedCopy = needsModel
       ? await generateCopyAndPrompt(row, requestCopyApi)
       : {
-        hook_text: "AMAZON INDIA FINDS",
-        cover_prompt: `${imagePrompt(row)} Center bold, legible white typography displaying exactly "AMAZON INDIA FINDS".`,
+        hook_text: fallbackHookText(row.product),
+        cover_prompt: `${imagePrompt(row)} Center bold, legible white typography displaying exactly "${fallbackHookText(row.product)}".`,
         board: selectBoard(null, row),
         provider: mockCopy ? "mock" : "existing",
       };
     const product = text(row.product) || "Product";
     const aiTitle = hasAngle || !text(row.ai_title)
       ? mockCopy
-        ? normalizeTitle(`${product} makes a thoughtful room upgrade`, product)
+        ? normalizeTitle(`${product} for Indian Bedroom Decor`, product)
         : generatedCopy.ai_title
       : row.ai_title;
     const aiDescription = hasAngle || !text(row.ai_description)
       ? mockCopy
-        ? normalizeDescription(`This ${product} makes everyday use feel simple and thoughtfully considered.`, product)
+        ? normalizeDescription(`Upgrade your Indian bedroom or desk with this ${product} available on Amazon India.`, product)
         : generatedCopy.ai_description
       : row.ai_description;
     let imageUrl = text(row.image);
@@ -1070,7 +1133,7 @@ export default async (req, options = {}) => {
     let coverSkippedReason = null;
     let imageFallbackReasons = [];
     if (needsImage && mockImage) {
-      imageUrl = `https://picsum.photos/seed/generated-${encodeURIComponent(row.id)}/600/900`;
+      imageUrl = `[https://picsum.photos/seed/generated-$](https://picsum.photos/seed/generated-$){encodeURIComponent(row.id)}/600/900`;
       imageProvider = "mock";
     } else if (needsCover && !mockImage) {
       const result = await generateHostedImages(row, generatedCopy, requestApi);

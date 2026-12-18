@@ -95,7 +95,7 @@ process.env.PINQUEUE_MOCK_IMAGE = IMAGE_MODE === "MOCK" ? "true" : "false";
 
 const mk = (id, product, key, link, title, status, fail = "") => ({
   id, product, image: `https://picsum.photos/seed/${key}/600/900`, source_image: "", affiliate_link: link,
-  ai_title: title, ai_description: `Description for ${product}.`, board: "Home Decor",
+  ai_title: title, ai_description: `Description for ${product}.`, board: "Aesthetic Amazon Home Finds",
   status, fail_reason: fail, updated_at: "",
 });
 let rows = [
@@ -106,7 +106,7 @@ let rows = [
       source_image: "https://picsum.photos/seed/pinqueue-cover-test-one/600/900 https://picsum.photos/seed/pinqueue-cover-test-two/600/900",
       ai_title: "",
       ai_description: "",
-      board: "Amazon India Finds",
+      board: "Aesthetic Desk Setup India",
     }]
     : [
       mk(1, "Matte Black Ceramic Pour-Over Coffee Dripper Set", "coffee", "amzn.to/3pqCoffee01", "Matte Black Pour-Over Dripper", "Pending"),

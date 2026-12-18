@@ -12,6 +12,16 @@ const BACKGROUND_TIMEOUT_MS = 25000;
 const STUCK_MINUTES = 20;
 const FUNCTION_DEADLINE_MS = 27000;
 const BACKGROUND_FUNCTION_DEADLINE_MS = 180000;
+const LEGACY_BOARDS = new Set([
+  "home decor",
+  "ideas",
+  "aesthetic bedroom decor",
+  "budget hostel room decor",
+  "desk setup finds",
+  "unique gift ideas",
+  "kitchen finds",
+  "indian home decor",
+]);
 
 const log = (...args) => console.log("[post-pin]", ...args);
 const status = (row) => String(row.status || "").trim().toLowerCase();
@@ -27,6 +37,10 @@ const remainingTimeoutMs = (startedAt, reserveMs = 0, background = false) =>
     background ? BACKGROUND_TIMEOUT_MS : TIMEOUT_MS,
     remainingBudgetMs(startedAt, reserveMs, background)
   );
+const isLegacyOrMissingBoard = (board) => {
+  const normalized = text(board).toLowerCase();
+  return !normalized || LEGACY_BOARDS.has(normalized);
+};
 
 function parsePinImageUrls(value) {
   const seen = new Set();
@@ -225,8 +239,7 @@ export async function runPostPin({ background = false } = {}) {
       !text(next.ai_title) ||
       !text(next.ai_description) ||
       parsePinImageUrls(next.image).length === 0 ||
-      !text(next.board) ||
-      text(next.board).toLowerCase() === "home decor" ||
+      isLegacyOrMissingBoard(next.board) ||
       Boolean(text(next.angle));
     if (needsGeneration) {
       const generated = await generateMissingContent(
